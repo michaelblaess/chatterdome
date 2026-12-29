@@ -9,7 +9,6 @@ from __future__ import annotations
 
 from typing import Any
 
-from rich.markup import escape
 from textual.app import ComposeResult
 from textual.containers import VerticalScroll
 from textual.widgets import Static
@@ -17,6 +16,7 @@ from textual.widgets import Static
 from chatterdome.i18n import format_datetime, format_time, t
 from chatterdome.kern.busansicht import Kennzahlen, alter_stunden, kennzahlen
 from chatterdome.kern.modelle import Auftrag, Busbestand
+from chatterdome.tui.schutz import klartext
 
 ZUSTAND_FARBE = {
     "submitted": "#f1c40f",
@@ -94,7 +94,7 @@ class BusDetail(VerticalScroll):
             ziel.update(t("bus.no_data"))
             return
         if self._bestand.fehler:
-            ziel.update(f"[#e74c3c]{escape(self._bestand.fehler)}[/]")
+            ziel.update(f"[#e74c3c]{klartext(self._bestand.fehler)}[/]")
             return
         ziel.update(self._einzeln() if self._auftrag else self._uebersicht())
         self.scroll_home(animate=False)
@@ -104,7 +104,7 @@ class BusDetail(VerticalScroll):
         assert bestand is not None
         k = kennzahlen(self._sichtbar)
         zeilen = [
-            f"[b]{t('bus.overview')}[/]  [dim]{escape(bestand.rechner)}[/]",
+            f"[b]{t('bus.overview')}[/]  [dim]{klartext(bestand.rechner)}[/]",
             "",
             *self._zahlenblock(k),
             "",
@@ -142,11 +142,11 @@ class BusDetail(VerticalScroll):
         ]
 
     def _aeltester(self, a: Auftrag) -> list[str]:
-        beteiligte = f"{escape(a.von or '?')} → {escape(a.an or '?')}"
+        beteiligte = f"{klartext(a.von or '?')} → {klartext(a.an or '?')}"
         return [
             f"[b]{t('bus.oldest')}[/]",
             f"  [dim]{format_datetime(a.erstellt)}[/]  {beteiligte}",
-            f"  {escape(' '.join(a.text.split())[:70])}",
+            f"  {klartext(' '.join(a.text.split())[:70])}",
             f"  [dim]{t('bus.age', dauer=_dauer(alter_stunden(a)))}[/]",
         ]
 
@@ -167,14 +167,14 @@ class BusDetail(VerticalScroll):
         assert a is not None
         farbe = ZUSTAND_FARBE.get(a.zustand, "dim")
         zeilen = [
-            f"[b]{escape(a.von or '?')} → {escape(a.an or '?')}[/]",
-            f"[dim]{format_datetime(a.erstellt)}  {escape(a.topic or '-')}"
-            f"  {escape(a.auftrag_id)}[/]",
+            f"[b]{klartext(a.von or '?')} → {klartext(a.an or '?')}[/]",
+            f"[dim]{format_datetime(a.erstellt)}  {klartext(a.topic or '-')}"
+            f"  {klartext(a.auftrag_id)}[/]",
             "",
             f"[{farbe}]{t(f'state.{a.zustand}') if a.zustand else '?'}[/]"
             f"   [dim]{t('bus.age', dauer=_dauer(alter_stunden(a)))}[/]",
             "",
-            escape(a.text or "-"),
+            klartext(a.text or "-"),
             "",
             *self._bindungszeile(a),
         ]
@@ -184,13 +184,13 @@ class BusDetail(VerticalScroll):
             for e in quittungen:
                 schluessel = QUITTUNG_SCHLUESSEL.get(int(e.status)) if e.status else None
                 bedeutung = t(schluessel) if schluessel else ""
-                kopf = f"  [dim]{format_time(e.ts)}[/]  {escape(e.von or '?')}"
+                kopf = f"  [dim]{format_time(e.ts)}[/]  {klartext(e.von or '?')}"
                 if e.status:
                     ton = ZUSTAND_FARBE.get(e.zustand, "dim")
-                    kopf += f"  [{ton}]{e.status} {escape(bedeutung)}[/]"
+                    kopf += f"  [{ton}]{e.status} {klartext(bedeutung)}[/]"
                 zeilen.append(kopf)
                 if e.notiz:
-                    zeilen.append(f"    {escape(e.notiz)}")
+                    zeilen.append(f"    {klartext(e.notiz)}")
         return "\n".join(zeilen)
 
     def _bindungszeile(self, a: Auftrag) -> list[str]:
@@ -206,5 +206,5 @@ class BusDetail(VerticalScroll):
             ]
         return [
             f"[b]{t('bus.binding')}[/]",
-            f"  [#f1c40f]{t('bus.binding.name', name=escape(a.an or '?'))}[/]",
+            f"  [#f1c40f]{t('bus.binding.name', name=klartext(a.an or '?'))}[/]",
         ]

@@ -341,6 +341,10 @@ const SSH_ZEIT = 20000;
  * @returns {string} leer bei Erfolg, sonst die Fehlermeldung.
  */
 export function zustellenAn(host, ereignis) {
+  // Der Rechner kann aus einer Nachricht stammen (Antwort an den Absender). Mit
+  // fuehrendem Strich laese ssh ihn als Option. Bewusst hier statt importiert:
+  // der Bus laeuft auch ohne den Operator-Skill.
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(String(host))) return `Ungueltiger Rechnername: ${host}`;
   const nutzlast = JSON.stringify(ereignis);
   // BEWUSST der alte deutsche Name, obwohl der Befehl inzwischen "receive"
   // heisst: hier ruft ein Rechner den anderen, und dessen Stand kann aelter

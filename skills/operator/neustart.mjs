@@ -32,6 +32,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { ladeInstanzen } from './instanzen.mjs';
 import { istClaude, laeuft } from './prozess.mjs';
+import { gueltigerRechner, gueltigeSitzung, schlichterOrdner } from './pruefung.mjs';
 import { xUmgebung } from './shot.mjs';
 import { fortsetzbar } from './transkript.mjs';
 
@@ -186,6 +187,8 @@ export function beendeSitzung(sessionId, werkzeuge = {}) {
  */
 export function neustartHier(sessionId, verzeichnis = '') {
   if (!sessionId) return 'Keine Sitzungskennung - ohne sie gibt es nichts fortzusetzen.';
+  // Die Kennung landet unveraendert in einer Shell-Zeile, siehe resumeBefehl.
+  if (!gueltigeSitzung(sessionId)) return 'Ungueltige Sitzungskennung.';
   // Eine Sitzung ohne Transkript hat noch kein Wort gewechselt, und
   // "claude --resume" bricht dann mit "No conversation found with session ID"
   // ab - aber erst, NACHDEM das Fenster aufgegangen ist. Am 16.08.2026 auf
@@ -308,8 +311,12 @@ function ueberAufgabe(sessionId, verzeichnis) {
  */
 export function neustartVonFerne(host, sessionId, verzeichnis = '') {
   const ziel = String(host).toLowerCase();
+  if (!gueltigerRechner(ziel)) return `Ungueltiger Rechnername: ${ziel}`;
+  if (!gueltigeSitzung(sessionId)) return 'Ungueltige Sitzungskennung.';
   const args = ['restart', '--session', sessionId];
-  if (verzeichnis) args.push('--cwd', verzeichnis);
+  // Alles mit Leer- oder Sonderzeichen bleibt weg, der Zielrechner kennt den
+  // Ordner seiner Sitzung selbst (siehe main).
+  if (verzeichnis && schlichterOrdner(verzeichnis)) args.push('--cwd', verzeichnis);
   const zeile = ['sanctuary', ...args].join(' ');
   const versuche = [zeile, `bash -lc "${zeile}"`];
 
@@ -378,6 +385,9 @@ function main(argv) {
     }
     kennung = treffer.sessionId || treffer.session_id || '';
     ordner = ordner || treffer.cwd || '';
+  }
+  if (session && !ordner) {
+    ordner = ladeInstanzen().find((i) => i.sessionId === session)?.cwd || '';
   }
   if (!kennung) {
     console.error(`${ROT}Ohne Sitzungskennung gibt es nichts fortzusetzen.${R}`

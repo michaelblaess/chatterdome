@@ -20,10 +20,12 @@ from __future__ import annotations
 
 from rich.markup import escape
 
+from chatterdome.kern.steuerzeichen import ohne_steuerzeichen
+
 
 def klartext(text: str) -> str:
     """Gibt den Text so zurueck, dass Markup-Ziele ihn woertlich anzeigen."""
-    return escape(text)
+    return escape(ohne_steuerzeichen(text))
 
 
 def klartext_oder_nichts(text: str | None) -> str | None:
@@ -32,4 +34,4 @@ def klartext_oder_nichts(text: str | None) -> str | None:
     Ein Hinweisfeld erwartet ``None``, wenn es nichts anzuzeigen gibt - ein
     leerer Text ergaebe stattdessen ein leeres Kaestchen am Mauszeiger.
     """
-    return None if text is None else escape(text)
+    return None if text is None else klartext(text)

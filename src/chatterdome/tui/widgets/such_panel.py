@@ -13,6 +13,7 @@ Frage als die gestellte.
 
 from __future__ import annotations
 
+import re
 from typing import Any, ClassVar
 
 from rich.text import Text
@@ -25,6 +26,7 @@ from textual.widgets import DataTable, Static
 from textual_widgets import ClearableInput
 
 from chatterdome.i18n import format_datetime, t
+from chatterdome.kern.steuerzeichen import ohne_steuerzeichen
 from chatterdome.kern.suche import Bilanz, Treffer
 
 VERZOEGERUNG = 0.25
@@ -142,9 +144,18 @@ class SuchPanel(Vertical):
         self.query_one("#such-fuss", Static).update(t("search.indexing", n=erledigt, gesamt=gesamt))
 
     def _fundzelle(self, ausschnitt: str) -> Text:
-        zelle = Text.from_markup(ausschnitt)
-        zelle.no_wrap = True
-        zelle.overflow = "ellipsis"
+        """Setzt nur [b] und [/b] aus dem Index um.
+
+        Der Rest ist Fremdtext aus den Transkripten: ``[/x]`` liesse from_markup
+        abbrechen, ``[@click=...]`` ergaebe eine anklickbare Aktion der App.
+        """
+        zelle = Text(no_wrap=True, overflow="ellipsis")
+        fett = ""
+        for teil in re.split(r"(\[/?b\])", ohne_steuerzeichen(ausschnitt)):
+            if teil in {"[b]", "[/b]"}:
+                fett = "bold" if teil == "[b]" else ""
+            else:
+                zelle.append(teil, style=fett)
         return zelle
 
     def _agentzelle(self, fund: Treffer) -> Text:

@@ -30,6 +30,7 @@ from chatterdome.kern.modelle import (
     Ereignis,
     Namenspool,
 )
+from chatterdome.kern.steuerzeichen import bereinigt
 
 ZEITGRENZE = 25.0
 """Sekunden. Eine Mesh-Abfrage ueber SSH braucht spuerbar laenger als eine lokale."""
@@ -374,7 +375,7 @@ class LokaleQuelle:
         if lauf is None:
             return None, fehler
         try:
-            return json.loads(lauf.stdout), ""
+            return bereinigt(json.loads(lauf.stdout)), ""
         except json.JSONDecodeError as ausnahme:
             return None, f"Antwort ist kein JSON: {ausnahme}"
 

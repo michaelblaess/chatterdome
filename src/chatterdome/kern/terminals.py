@@ -16,6 +16,8 @@ zerbrochen. Eine Datei kennt dieses Problem nicht.
 from __future__ import annotations
 
 import os
+import re
+import shlex
 import shutil
 import stat
 import sys
@@ -149,13 +151,13 @@ def startdatei(zeilen: list[str], ordner: str, endbefehl: list[str],
     if sys.platform == "win32":
         pfad = _neue_startdatei(ordner_, ".cmd")
         start = " ".join(_zitat_win(teil) for teil in endbefehl)
-        inhalt = ["@echo off", f'cd /d "{ordner}"', *zeilen, start]
+        inhalt = ["@echo off", f'cd /d "{ordner.replace("%", "%%")}"', *zeilen, start]
         # newline="" wie oben - sonst landet \r\r\n in der .cmd.
         pfad.write_text("\r\n".join(inhalt) + "\r\n", encoding="utf-8", newline="")
         return pfad
 
     pfad = _neue_startdatei(ordner_, ".sh")
-    inhalt = ["#!/usr/bin/env bash", f'cd "{ordner}" || exit 1', *zeilen,
+    inhalt = ["#!/usr/bin/env bash", f"cd -- {_zitat_posix(ordner)} || exit 1", *zeilen,
               " ".join(_zitat_posix(t) for t in endbefehl)]
     # newline="\n": eine .sh vertraegt kein CRLF, auch nicht wenn sie
     # ausnahmsweise unter Windows erzeugt wird.
@@ -185,7 +187,9 @@ def _alte_startdateien_weg(ordner: Path, alter_sekunden: float = 86400.0) -> Non
 
 def _zitat_win(text: str) -> str:
     """Setzt ein Argument fuer cmd in Anfuehrungszeichen, wenn noetig."""
-    return f'"{text}"' if not text or " " in text else text
+    # In einer Batchdatei ersetzt cmd %NAME% auch innerhalb von Anfuehrungszeichen.
+    text = text.replace("%", "%%")
+    return f'"{text}"' if not text or re.search(r"[\s&|<>^()]", text) else text
 
 
 def _zitat_ps(text: str) -> str:
@@ -198,10 +202,8 @@ def _zitat_ps(text: str) -> str:
 
 
 def _zitat_posix(text: str) -> str:
-    """Minimales Quoting fuer die Shell-Zeile."""
-    if not text or any(zeichen in text for zeichen in " \t\"'$`\\"):
-        return "'" + text.replace("'", "'\\''") + "'"
-    return text
+    """Setzt ein Argument fuer die Shell in Anfuehrungszeichen, wenn noetig."""
+    return shlex.quote(text)
 
 
 def ist_powershell(schluessel: str) -> bool:

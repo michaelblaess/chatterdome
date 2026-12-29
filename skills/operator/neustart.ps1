@@ -27,13 +27,17 @@ try {
     if (-not (Test-Path $auftragsDatei)) { throw 'Keine Auftragsdatei gefunden.' }
     $auftrag = Get-Content -Raw -Encoding UTF8 $auftragsDatei | ConvertFrom-Json
     if (-not $auftrag.session) { throw 'Auftrag ohne Sitzungskennung.' }
+    if ($auftrag.session -notmatch '^[A-Za-z0-9][A-Za-z0-9_-]*$') { throw 'Ungueltige Sitzungskennung.' }
 
     $verzeichnis = $env:USERPROFILE
-    if ($auftrag.cwd -and (Test-Path $auftrag.cwd)) { $verzeichnis = $auftrag.cwd }
+    if ($auftrag.cwd -and (Test-Path -LiteralPath $auftrag.cwd -PathType Container)) { $verzeichnis = $auftrag.cwd }
 
     $wt = Get-Command wt -ErrorAction SilentlyContinue
     if ($null -ne $wt) {
-        Start-Process 'wt' -ArgumentList @('-d', $verzeichnis, 'claude', '--resume', $auftrag.session)
+        # Start-Process setzt die Argumente ohne Anfuehrungszeichen zusammen, und wt
+        # beginnt an jedem Semikolon einen neuen Befehl - auch innerhalb eines Pfades.
+        $ziel = '"' + $verzeichnis.Replace('\', '/').Replace(';', '\;') + '"'
+        Start-Process 'wt' -ArgumentList @('-d', $ziel, 'claude', '--resume', $auftrag.session)
     } else {
         # Rueckfall ohne Windows Terminal. /k haelt das Fenster offen, falls
         # claude sofort abbricht - sonst waere der Grund nicht zu sehen.

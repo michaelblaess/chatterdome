@@ -45,6 +45,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
+from chatterdome.kern.steuerzeichen import ohne_steuerzeichen
+
 CLAUDE = "claude"
 CODEX = "codex"
 
@@ -238,7 +240,7 @@ class ClaudeQuelle:
                     nachricht = satz.get("message")
                     if not isinstance(nachricht, dict):
                         continue
-                    text = _text_aus_inhalt(nachricht.get("content")).strip()
+                    text = ohne_steuerzeichen(_text_aus_inhalt(nachricht.get("content"))).strip()
                     if text:
                         yield Textstueck(_zeitpunkt(satz.get("timestamp")), rolle, text, nummer)
         except OSError:
@@ -435,7 +437,7 @@ class CodexQuelle:
                         text = str(nutz.get("message") or nutz.get("text") or "")
                     else:
                         continue
-                    text = text.strip()
+                    text = ohne_steuerzeichen(text).strip()
                     if text:
                         yield Textstueck(_zeitpunkt(satz.get("timestamp")), rolle, text, nummer)
         except OSError:

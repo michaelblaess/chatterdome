@@ -19,6 +19,7 @@ import { execFileSync } from 'node:child_process';
 import { platform } from 'node:os';
 import { pathToFileURL } from 'node:url';
 import { realpathSync } from 'node:fs';
+import { gueltigerRechner } from './pruefung.mjs';
 
 const R = '\x1b[0m', GRAU = '\x1b[38;5;244m', GRUEN = '\x1b[38;5;77m', ROT = '\x1b[38;5;203m';
 
@@ -101,6 +102,8 @@ export function version() {
  * ~/.local/bin im PATH, erst die Login-Shell findet den Befehl.
  */
 export function aktualisiereFern(host, verfahren) {
+  if (!gueltigerRechner(host)) return { ok: false, ausgabe: `Ungueltiger Rechnername: ${host}`, version: '' };
+  if (!Object.hasOwn(VERFAHREN, verfahren)) return { ok: false, ausgabe: `Unbekanntes Verfahren: ${verfahren}`, version: '' };
   const kern = `sanctuary update --method ${verfahren} --json`;
   const versuche = [kern, `bash -lc "${kern}"`];
   let letzter = '';

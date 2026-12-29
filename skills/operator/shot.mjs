@@ -21,6 +21,7 @@ import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from '
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { homedir, platform, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { gueltigerRechner } from './pruefung.mjs';
 
 const R = '\x1b[0m', GRAU = '\x1b[38;5;244m', GRUEN = '\x1b[38;5;77m', ROT = '\x1b[38;5;203m';
 const HIER = dirname(fileURLToPath(import.meta.url));
@@ -29,7 +30,8 @@ const AUFGABE = 'ClaudeChatterdomeShot';
 /** Ablage der Bilder. Bewusst fluechtig - ein Bildschirmfoto ist kein Bestand. */
 export function shotOrdner() {
   const p = join(tmpdir(), 'chatterdome-shots');
-  if (!existsSync(p)) mkdirSync(p, { recursive: true });
+  // 0700: unter Linux ist /tmp fuer alle Benutzer lesbar, das Bild zeigt den ganzen Bildschirm
+  if (!existsSync(p)) mkdirSync(p, { recursive: true, mode: 0o700 });
   return p;
 }
 
@@ -209,6 +211,7 @@ export function xUmgebung() {
  * nicht ins Gewicht.
  */
 export function holeVonFerne(host, ziel = join(shotOrdner(), `shot-${String(host).toUpperCase()}.png`)) {
+  if (!gueltigerRechner(host)) throw new Error(`Ungueltiger Rechnername: ${host}`);
   const versuche = ['sanctuary shot --stdout', 'bash -lc "sanctuary shot --stdout"'];
   let letzter = '';
   for (const befehl of versuche) {

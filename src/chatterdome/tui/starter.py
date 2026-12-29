@@ -148,6 +148,8 @@ def _zeile(terminal: Terminal, datei: Path, ordner: str) -> list[str]:
     programm = shutil.which(terminal.programm) or terminal.programm
 
     if terminal.schluessel == "wt":
+        # wt beginnt an jedem Semikolon einen neuen Befehl, auch in einem Pfad.
+        ordner = ordner.replace(";", "\\;")
         # -w 0 haengt den Tab an ein bereits offenes Fenster an.
         return [programm, "-w", "0", "nt", "-d", ordner, "cmd", "/k", pfad]
     if terminal.schluessel in {"wezterm", "wezterm-linux"}:
