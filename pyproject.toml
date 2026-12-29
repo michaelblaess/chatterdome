@@ -23,7 +23,7 @@ dependencies = [
     "textual>=1.0",
     "rich>=13.0",
     "textual-themes[textual]>=0.15.1",
-    "textual-widgets[images]>=0.32.1",
+    "textual-widgets[images]>=0.32.3",
     # Diagramme im Terminal fuer den Statistik-Tab. MIT-lizenziert und damit
     # vertraeglich mit Apache 2.0, in jira-timesheet bereits erprobt.
     "textual-plotext>=1.0",
