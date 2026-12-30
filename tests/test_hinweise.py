@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -18,9 +19,11 @@ from chatterdome.kern.hinweise import (
     ORDNER,
     VERWAIST,
     WARTET,
+    WISSEN,
     finde_hinweise,
 )
 from chatterdome.kern.modelle import Agent, Bestand, Limits
+from chatterdome.kern.sicherung import Ungesichert
 from chatterdome.tui.app import ChatterdomeApp
 from chatterdome.tui.widgets.hinweis_panel import HinweisPanel, HinweisZeile, hinweistext
 
@@ -107,6 +110,15 @@ class TestRegeln:
         h, = finde_hinweise(_b(a, b), verborgen=verborgen, jetzt=JETZT)
         assert [x.name for x in h.agenten] == ["B"]
 
+    def test_ungesicherte_notizen(self) -> None:
+        a, b = Ungesichert("a", Path("a"), 5), Ungesichert("b", Path("b"), 1)
+        assert _regeln(_b(), ungesichert=[a, b]) == [WISSEN]
+        assert _regeln(_b(), ungesichert=[a, b], aus={WISSEN}) == []
+        verborgen = finde_hinweise(_b(), ungesichert=[a], jetzt=JETZT)[0].schluessel
+        assert _regeln(_b(), ungesichert=[a], verborgen=verborgen) == []
+        h, = finde_hinweise(_b(), ungesichert=[a, b], verborgen=verborgen, jetzt=JETZT)
+        assert h.ordner == [b]
+
     def test_abgeschaltete_regel(self) -> None:
         assert _regeln(_b(_a("A", minuten=3000)), aus={VERWAIST}) == []
 
@@ -130,6 +142,16 @@ class TestTexte:
         assert "W (" in texte[WARTET]
         assert "[b]x" in texte[ORDNER] and "O2" in texte[ORDNER]
         assert not any("{" in text or "hint." in text for text in texte.values())
+
+
+    @pytest.mark.parametrize("sprache", ["de", "en"])
+    def test_ungesicherte_notizen_nennen_zahl_und_ordner(self, sprache: str) -> None:
+        load_locale(sprache)
+        ordner = [Ungesichert("projekt-x", Path("x"), 5), Ungesichert("y", Path("y"), 2)]
+        einer, = finde_hinweise(_b(), ungesichert=ordner[:1])
+        mehrere, = finde_hinweise(_b(), ungesichert=ordner)
+        assert "(5)" in hinweistext(einer, str) and "projekt-x" in hinweistext(einer, str)
+        assert " 7 " in hinweistext(mehrere, str) and " 2 " in hinweistext(mehrere, str)
 
 
 class _Quelle(StilleQuelle):
@@ -228,6 +250,28 @@ class TestOberflaeche:
             await pilot.press("ctrl+s")
             zeile, = await _da(pilot, 1)
             assert zeile.hinweis.regel == KONTEXT
+
+    async def test_klick_auf_ungesicherte_notizen_zeigt_den_ordner(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        ordner = tmp_path / "projekt" / "memory"
+        ordner.mkdir(parents=True)
+        (ordner / "MEMORY.md").write_text("- [A](a.md) - x\n", encoding="utf-8")
+        (ordner / "a.md").write_text("---\nname: a\n---\nText\n", encoding="utf-8")
+        monkeypatch.setattr(
+            "chatterdome.tui.app.nur_lokal", lambda orte: [Ungesichert("[b]p", ordner, 1)])
+        app = _app()
+        async with app.run_test(size=(160, 50)) as pilot:
+            zeilen = await _da(pilot, 3)
+            assert zeilen[2].hinweis.regel == WISSEN
+            assert "[b]p" in str(zeilen[2].tooltip)
+            await pilot.click(zeilen[2])
+            for _ in range(200):
+                await pilot.pause(0.02)
+                if app._gedaechtnis is not None:
+                    break
+            assert app._gedaechtnis is not None
+            assert app._gedaechtnis.verzeichnis == ordner
 
     @pytest.mark.parametrize(("hoehe", "ansicht", "sichtbar"), [
         (50, "tabelle", True), (50, "kacheln", True),

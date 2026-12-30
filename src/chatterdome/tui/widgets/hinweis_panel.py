@@ -20,6 +20,7 @@ from chatterdome.kern.modelle import Agent
 from chatterdome.tui.widgets.agenten_anzeige import _alter, _tokens
 
 NAMEN_HOECHSTENS = 3
+ORDNER_HOECHSTENS = 15
 
 
 def hinweistext(h: Hinweis, name: Callable[[Agent], str]) -> str:
@@ -28,6 +29,12 @@ def hinweistext(h: Hinweis, name: Callable[[Agent], str]) -> str:
         # Weiter weg als heute zeigt format_time von selbst das Datum mit.
         bis = format_time(datetime.fromtimestamp(h.bis, UTC).isoformat()) if h.bis else "?"
         return t(f"hint.limit_{h.fenster}", prozent=round(h.prozent), bis=bis, anzahl=h.arbeitend)
+
+    if h.regel == regeln.WISSEN:
+        notizen = sum(u.notizen for u in h.ordner)
+        if len(h.ordner) == 1:
+            return t("hint.wissen_eins", notizen=notizen, ordner=h.ordner[0].name)
+        return t("hint.wissen", notizen=notizen, anzahl=len(h.ordner))
 
     def eintrag(a: Agent) -> str:
         if h.regel == regeln.WARTET:
@@ -42,6 +49,16 @@ def hinweistext(h: Hinweis, name: Callable[[Agent], str]) -> str:
         namen = t("hint.more_names", namen=namen, anzahl=rest)
     ordner = h.agenten[0].cwd.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
     return t(f"hint.{h.regel}", namen=namen, ordner=ordner)
+
+
+def _tooltip(h: Hinweis) -> str:
+    if h.regel != regeln.WISSEN:
+        return t("hint.tip")
+    zeilen = [f"{u.notizen:>4}  {u.name}" for u in h.ordner[:ORDNER_HOECHSTENS]]
+    rest = len(h.ordner) - ORDNER_HOECHSTENS
+    if rest > 0:
+        zeilen.append(t("hint.more", anzahl=rest))
+    return "\n".join([t("hint.tip_wissen"), "", *zeilen])
 
 
 class HinweisZeile(Static, can_focus=True):
@@ -65,7 +82,7 @@ class HinweisZeile(Static, can_focus=True):
         super().__init__(Text(f"• {text}"), classes="hinweis")
         self.hinweis = hinweis
         self.klartext = text
-        self.tooltip = t("hint.tip")
+        self.tooltip = Text(_tooltip(hinweis))
 
     def action_springen(self) -> None:
         self.post_message(self.Angeklickt(self.hinweis))

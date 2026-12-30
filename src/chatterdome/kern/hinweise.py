@@ -10,19 +10,21 @@ Hier stehen nur die Fakten. Den Satz dazu baut die Oberflaeche.
 from __future__ import annotations
 
 import time
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
 from chatterdome.kern.modelle import Agent, Bestand, gemeinsame_ordner, kennung
+from chatterdome.kern.sicherung import Ungesichert
 
 LIMIT = "limit"
 WARTET = "wartet"
 ORDNER = "ordner"
 VERWAIST = "verwaist"
 KONTEXT = "kontext"
+WISSEN = "wissen"
 
-REGELN = (LIMIT, WARTET, ORDNER, VERWAIST, KONTEXT)
+REGELN = (LIMIT, WARTET, ORDNER, VERWAIST, KONTEXT, WISSEN)
 """In der Reihenfolge der Dringlichkeit."""
 
 HOECHSTENS = 3
@@ -60,11 +62,16 @@ class Hinweis:
     arbeitend: int = 0
     """Wie viele Sitzungen gerade am Limit zehren."""
 
+    ordner: list[Ungesichert] = field(default_factory=list)
+    """Gedaechtnisordner, die es nur auf diesem Rechner gibt."""
+
     @property
     def schluessel(self) -> set[tuple[str, str]]:
         """Was beim Ausblenden zu merken ist: Regel und Sitzung oder Fenster."""
         if self.regel == LIMIT:
             return {(self.regel, f"{self.fenster}/{self.bis}")}
+        if self.regel == WISSEN:
+            return {(self.regel, str(u.pfad)) for u in self.ordner}
         return {(self.regel, _sitzung(a)) for a in self.agenten}
 
 
@@ -114,12 +121,14 @@ def _gemeinsam_beschaeftigt(agenten: list[Agent]) -> list[Hinweis]:
 def finde_hinweise(
     bestand: Bestand,
     *,
+    ungesichert: Sequence[Ungesichert] = (),
     aus: Collection[str] = (),
     verborgen: Collection[tuple[str, str]] = (),
     jetzt: datetime | None = None,
 ) -> list[Hinweis]:
     """Wertet alle Regeln aus.
 
+    :param ungesichert: Ergebnis von ``sicherung.nur_lokal``, das laeuft seltener.
     :param aus: Dauerhaft abgeschaltete Regeln.
     :param verborgen: Ausgeblendete Befunde, siehe ``Hinweis.schluessel``. Kommt eine
         weitere Sitzung dazu, erscheint der Hinweis wieder, aber nur mit ihr.
@@ -137,6 +146,7 @@ def finde_hinweise(
 
     frist = timedelta(minutes=WARTET_MINUTEN)
     verwaist = [a for a in frei if a.verwaist(uhr)]
+    offene_ordner = [u for u in ungesichert if (WISSEN, str(u.pfad)) not in verborgen]
     befunde = {
         LIMIT: [h for h in _limit(bestand, sekunden) if not h.schluessel & set(verborgen)],
         WARTET: offen(WARTET, sorted(
@@ -147,5 +157,6 @@ def finde_hinweise(
         VERWAIST: offen(VERWAIST, verwaist),
         KONTEXT: offen(KONTEXT, [
             a for a in frei if a.kontext >= KONTEXT_GROSS and a not in verwaist]),
+        WISSEN: [Hinweis(WISSEN, ordner=offene_ordner)] if offene_ordner else [],
     }
     return [befunde[regel][0] for regel in REGELN if regel not in aus and befunde[regel]]

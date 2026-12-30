@@ -50,7 +50,7 @@ from chatterdome.kern.gedaechtnis import (
     zaehle_recalls,
 )
 from chatterdome.kern.gespraech import Abschnitt, Gespraech, Recap, recap
-from chatterdome.kern.hinweise import KONTEXT, REGELN, VERWAIST, Hinweis, finde_hinweise
+from chatterdome.kern.hinweise import KONTEXT, REGELN, VERWAIST, WISSEN, Hinweis, finde_hinweise
 from chatterdome.kern.lokale_quelle import LokaleQuelle
 from chatterdome.kern.modelle import (
     Agent,
@@ -64,6 +64,7 @@ from chatterdome.kern.modelle import (
     startzeit,
 )
 from chatterdome.kern.protokolle import Quelle
+from chatterdome.kern.sicherung import Ungesichert, nur_lokal
 from chatterdome.kern.statistik import Statistik, lade_statistik
 from chatterdome.kern.suche import Bilanz, Suchindex
 from chatterdome.kern.terminals import finde
@@ -102,6 +103,9 @@ MITLESEN_S = 1.5
 """So oft wird nach Neuem in der gewaehlten Sitzung gesehen."""
 
 MITLESEN_FERN_S = 8.0
+
+SICHERUNG_TAKT_S = 600.0
+"""Wie oft nachgesehen wird, ob Notizen nur auf diesem Rechner liegen."""
 """Ueber ssh seltener: jede Abfrage baut eine Verbindung auf."""
 
 SCHNELLBEFEHLE = ("status", "pause", "done", "learn")
@@ -256,6 +260,7 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):
         self._hinweise_aus = self._abgeschaltete(werte)
         self._hinweise_verborgen: set[tuple[str, str]] = set()
         """Bis zum Ende dieses Laufs ausgeblendet, siehe ``Hinweis.schluessel``."""
+        self._ungesichert: list[Ungesichert] = []
         self._hinweis_ziel: Hinweis | None = None
         self._hinweis_agent: Agent | None = None
         """Wen das offene Menue beim Namen nennt."""
@@ -353,6 +358,8 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):
             self._schreibe_log(f"[!] {problem.message}")
         self._theme_melden()
         self._takte_starten()
+        self.sicherung_pruefen()
+        self.set_interval(SICHERUNG_TAKT_S, self.sicherung_pruefen)
         self.set_interval(MITLESEN_S, self._gespraech_takt)
         self._fenstertitel_setzen()
         if not self._einstellungen.laden().get("log_sichtbar", True):
@@ -585,12 +592,38 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):
         tabelle = self.query_one("#agenten", AgentenTabelle)
         self.query_one("#hinweise", HinweisPanel).zeigen(
             finde_hinweise(
-                self._bestand, aus=self._hinweise_aus, verborgen=self._hinweise_verborgen),
+                self._bestand, ungesichert=self._ungesichert,
+                aus=self._hinweise_aus, verborgen=self._hinweise_verborgen),
             tabelle.beschriftung,
         )
 
+    @work(thread=True, exclusive=True, group="sicherung")
+    def sicherung_pruefen(self) -> None:
+        """Sieht nach, welche Notizen es nur auf diesem Rechner gibt.
+
+        Im Thread, weil je Ordner in einem Repo ein git startet. Selten, weil sich
+        daran kaum etwas aendert.
+        """
+        if umgebung.demo() or WISSEN in self._hinweise_aus:
+            return
+        orte = [(o.name, o.pfad) for o in gedaechtnis_orte()]
+        eigen = self._gedaechtnis_eigen()
+        if eigen and Path(eigen) not in [pfad for _, pfad in orte]:
+            orte.insert(0, (Path(eigen).name, Path(eigen)))
+        self.call_from_thread(self._sicherung_uebernehmen, nur_lokal(orte))
+
+    def _sicherung_uebernehmen(self, ungesichert: list[Ungesichert]) -> None:
+        self._ungesichert = ungesichert
+        self._hinweise_zeigen()
+
     def on_hinweis_zeile_angeklickt(self, ereignis: HinweisZeile.Angeklickt) -> None:
         """Zur Sitzung springen, bei jedem weiteren Klick zur naechsten."""
+        if ereignis.hinweis.ordner:
+            # Der Reiter zeigt den groessten betroffenen Ordner.
+            self._gedaechtnis_ort = ereignis.hinweis.ordner[0].pfad
+            self._notiz = None
+            self.action_show_memory()
+            return
         agenten = ereignis.hinweis.agenten
         if not agenten:
             return
@@ -2210,6 +2243,7 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):
             self.notify(t("notify.keymap_restart"))
         self._nur_lokal = bool(werte.get("nur_lokal", self._nur_lokal))
         self._hinweise_aus = self._abgeschaltete(gespeichert)
+        self.sicherung_pruefen()
         takt = max(2, int(gespeichert.get("aktualisierung_sekunden", self._takt)))
         if takt != self._takt:
             self._takt = takt

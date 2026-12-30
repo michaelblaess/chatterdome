@@ -36,6 +36,12 @@ def _eigene_einstellungen(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Pa
 
 
 @pytest.fixture(autouse=True)
+def _notizen_gesichert(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Sonst haengen die Hinweise daran, wo die echten Notizen des Rechners liegen."""
+    monkeypatch.setattr("chatterdome.tui.app.nur_lokal", lambda orte: [])
+
+
+@pytest.fixture(autouse=True)
 def _meldungen_bleiben(monkeypatch: pytest.MonkeyPatch) -> None:
     """Meldungen verfallen nach 5 Sekunden, auf einem langsamen Rechner mitten im Test."""
     monkeypatch.setattr(App, "NOTIFICATION_TIMEOUT", 600)
