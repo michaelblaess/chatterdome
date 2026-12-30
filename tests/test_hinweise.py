@@ -200,7 +200,7 @@ class TestOberflaeche:
             app._hinweis_menue_gewaehlt("sichern")
             await pilot.pause()
             assert app._gewaehlt is not None and app._gewaehlt.name in ("Alt1", "Alt2")
-            assert "update-skill" in app.query_one("#eingabe", Input).value
+            assert "Memory" in app.query_one("#eingabe", Input).value
 
             app._hinweis_menue_gewaehlt("ausblenden")
             rest, = await _da(pilot, 1)

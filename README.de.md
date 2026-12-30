@@ -81,8 +81,8 @@ https://github.com/user-attachments/assets/c0456572-c8f9-4da3-a7f3-c49b322cc195
   aus dem Transkript und kostet keine Tokens. Ein Klick klappt ihn ein. Als geändert zählt, was über
   Edit und Write lief, nicht was ein Shell-Befehl geschrieben hat.
 - **Vorformulierte Aufträge.** Zwischenstand, Pause, Abschließen und Wissen sichern füllen das
-  Eingabefeld, abgeschickt wird von Hand. "Wissen sichern" bittet den Agenten, seine Erkenntnisse in
-  Skills und Notizen festzuhalten.
+  Eingabefeld, abgeschickt wird von Hand. "Wissen sichern" bittet den Agenten, seine Erkenntnisse im
+  Memory festzuhalten, oder mit dem Skill `update-skill`, falls du einen mit diesem Namen hast.
 - **Hinweise zur Arbeitsweise.** Unter der Agentenliste steht, was gerade zu verbessern ist: eine
   Sitzung wartet lange auf eine Antwort, liegt über 24 Stunden still oder schleppt einen großen
   Kontext mit, zwei arbeiten gleichzeitig im selben Ordner, das Abo-Fenster ist fast verbraucht.

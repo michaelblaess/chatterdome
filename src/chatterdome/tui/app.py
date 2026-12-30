@@ -130,6 +130,20 @@ STATISTIK_ALT_S = 60.0
 dauert Sekunden, deshalb nicht bei jedem Wechsel."""
 
 
+def _schnelltext(schluessel: str) -> str:
+    """Der Auftragstext zu einem Schnellbefehl.
+
+    "Wissen sichern" nennt den Skill update-skill nur, wenn es ihn hier gibt. Er
+    gehoert nicht zu Claude Code, wer ihn nicht hat, kann mit dem Namen nichts
+    anfangen. Ob ihn ein anderer Rechner hat, ist von hier nicht zu sehen, deshalb
+    sagt der Text, was ohne ihn zu tun ist.
+    """
+    skill = Path.home() / ".claude" / "skills" / "update-skill" / "SKILL.md"
+    if schluessel == "learn" and skill.is_file():
+        return t("quick.learn_text_skill")
+    return t(f"quick.{schluessel}_text")
+
+
 def _bus_datei() -> Path:
     """Pfad der Bus-Datenbank dieses Rechners."""
     rechner = rechnername().upper() or "UNBEKANNT"
@@ -1184,11 +1198,11 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):
             self.notify(t("notify.select_agent"), severity="warning")
             return
         entwurf = eingabe.value.strip()
-        if entwurf and entwurf not in {t(f"quick.{s}_text") for s in SCHNELLBEFEHLE}:
+        if entwurf and entwurf not in {_schnelltext(s) for s in SCHNELLBEFEHLE}:
             self.notify(t("notify.draft_kept"), severity="warning")
             self.set_focus(eingabe)
             return
-        eingabe.value = t(f"quick.{schluessel}_text")
+        eingabe.value = _schnelltext(schluessel)
         self.set_focus(eingabe)
 
     # -- Tabelle: Doppelklick und Kontextmenue --------------------------
