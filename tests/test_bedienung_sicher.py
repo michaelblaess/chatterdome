@@ -419,7 +419,9 @@ class TestDiskussionslauf:
             await _ruhe(pilot)
             with pytest.raises(NoMatches):
                 await asyncio.to_thread(app.call_from_thread, app.query_one, "#gibtsnicht")
-            await app.query("#bereiche, #kopf").remove()
+            # Mitten im Abbau: der Kopf ist schon weg, der Rest steht noch.
+            await app.query("#kopf").remove()
+            app._running = False
             assert await asyncio.to_thread(
                 app.call_from_thread, app._namen_uebernehmen, Namenspool()) is None
 

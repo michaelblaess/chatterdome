@@ -383,17 +383,13 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):
                 ergebnis = callback(*args, **kwargs)
                 return await ergebnis if inspect.isawaitable(ergebnis) else ergebnis
             except (NoMatches, ScreenStackError):
-                if self._abgebaut():
-                    return None
-                raise
+                # Textual setzt das zurueck, bevor das erste Widget verschwindet. Ein
+                # bestimmtes Widget taugt nicht als Zeichen, sie gehen nacheinander.
+                if self.is_running:
+                    raise
+                return None
 
         return super().call_from_thread(ausfuehren)
-
-    def _abgebaut(self) -> bool:
-        try:
-            return not self.query("#bereiche")
-        except ScreenStackError:
-            return True
 
     def notify(
         self,
