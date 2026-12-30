@@ -142,7 +142,7 @@ def _gesichtspunkte(gesicht: Gesicht, blick: int) -> list[tuple[int, int]]:
     return [*augen, (5, 6), (10, 6), *((x, 7) for x in range(6, 10))]
 
 
-def _frech(raster: list[list[str]], blick: int) -> None:
+def _roast(raster: list[list[str]], blick: int) -> None:
     """Schraege Augen und eine Zunge, die ueber den Bildschirmrand haengt."""
     # Die inneren oberen Ecken weg: das liest sich als zusammengezogene Brauen.
     for x in (6, 9):
@@ -166,7 +166,7 @@ def zeichne(
     licht: str,
     blick: int = 0,
     gedimmt: bool = False,
-    frech: bool = False,
+    roast: bool = False,
 ) -> list[Text]:
     """Zeichnet den Roboter dieses Namens.
 
@@ -175,14 +175,14 @@ def zeichne(
     :param licht: Farbe des Antennenlichts.
     :param blick: Versatz der Augen, -1 bis 1.
     :param gedimmt: Ob das Gehaeuse abgedunkelt wird, fuer verwaiste und tote Sitzungen.
-    :param frech: Ob er die Zunge herausstreckt. Schlafend und tot tut er das nicht.
+    :param roast: Ob er die Zunge herausstreckt. Schlafend und tot tut er das nicht.
     :returns: Eine Textzeile je zwei Pixelzeilen, jede ``BREITE`` Zeichen lang.
     """
     raster = [list(zeile) for zeile in _KOEPFE[kopf_nummer(name)]]
     for x, y in _gesichtspunkte(gesicht, blick):
         raster[y][x] = "E"
-    if frech and gesicht not in (Gesicht.SCHLAEFT, Gesicht.AUS):
-        _frech(raster, blick)
+    if roast and gesicht not in (Gesicht.SCHLAEFT, Gesicht.AUS):
+        _roast(raster, blick)
 
     gehaeuse = gehaeusefarbe(name)
     farben = {

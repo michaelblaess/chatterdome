@@ -1,4 +1,4 @@
-"""Frech: Kennzeichen am Agenten, Farbe im Menue und der Text in den Einstellungen."""
+"""Roast Mode: Kennzeichen am Agenten, Farbe im Menue und der Text in den Einstellungen."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ from chatterdome.kern.modelle import Agent
 from chatterdome.tui.app import ChatterdomeApp
 from chatterdome.tui.screens.einstellungen_screen import EinstellungenScreen
 from chatterdome.tui.widgets import roboter
-from chatterdome.tui.widgets.agenten_anzeige import FRECH_FARBE
+from chatterdome.tui.widgets.agenten_anzeige import ROAST_FARBE
 from chatterdome.tui.widgets.agenten_kacheln import AgentenKachel
 from chatterdome.tui.widgets.agenten_tabelle import AgentenTabelle
 from chatterdome.tui.widgets.farbmenue import FarbMenue
@@ -50,14 +50,14 @@ def _farben(zeilen: list[Text]) -> str:
 
 # Je Kopfform ein Name, siehe ``roboter.kopf_nummer``.
 @pytest.mark.parametrize("name", ["Agatha", "Benedikt", "Patrick", "Klara", "Operator"])
-def test_zunge_nur_bei_wachen_frechen(name: str) -> None:
+def test_zunge_nur_bei_wachen_im_roast_mode(name: str) -> None:
     for gesicht in Gesicht:
         brav = roboter.zeichne(name, gesicht, "#2ecc71", blick=1)
-        frech = roboter.zeichne(name, gesicht, "#2ecc71", blick=1, frech=True)
+        roast = roboter.zeichne(name, gesicht, "#2ecc71", blick=1, roast=True)
         zunge = gesicht not in (Gesicht.SCHLAEFT, Gesicht.AUS)
-        assert (FRECH_FARBE in _farben(frech)) is zunge
-        assert FRECH_FARBE not in _farben(brav)
-        assert {len(z.plain) for z in frech} == {roboter.BREITE}
+        assert (ROAST_FARBE in _farben(roast)) is zunge
+        assert ROAST_FARBE not in _farben(brav)
+        assert {len(z.plain) for z in roast} == {roboter.BREITE}
 
 
 async def test_kennzeichen_in_kachel_und_tabelle() -> None:
@@ -66,13 +66,13 @@ async def test_kennzeichen_in_kachel_und_tabelle() -> None:
     async with app.run_test(size=(160, 45)) as pilot:
         await _warte(pilot, lambda: len(app.query(AgentenKachel)) == 2)
         titel = {k.agent.name: str(k.border_title or "") for k in app.query(AgentenKachel)}
-        assert titel == {"Vega": "frech", "Agnes": ""}
+        assert titel == {"Vega": "roast", "Agnes": ""}
         tabelle = app.query_one("#agenten-daten", DataTable)
         namen = {str(tabelle.get_row_at(i)[1]) for i in range(2)}
-        assert namen == {"Vega frech", "Agnes"}
-        app._frech_merken("s1", False)
+        assert namen == {"Vega roast", "Agnes"}
+        app._roast_merken("s1", False)
         assert not any(k.border_title for k in app.query(AgentenKachel))
-        assert "Vega frech" not in {str(tabelle.get_row_at(i)[1]) for i in range(2)}
+        assert "Vega roast" not in {str(tabelle.get_row_at(i)[1]) for i in range(2)}
 
 
 @pytest.mark.parametrize("an", [False, True])
@@ -89,10 +89,10 @@ async def test_menue_hebt_den_eintrag_hervor(an: bool) -> None:
         liste = app.screen.query_one(OptionList)
         prompt = liste.get_option("eigenleben").prompt
         assert isinstance(prompt, Text)
-        assert (f"on {FRECH_FARBE}" in _farben([prompt])) is an
-        assert FRECH_FARBE in _farben([prompt])
+        assert (f"on {ROAST_FARBE}" in _farben([prompt])) is an
+        assert ROAST_FARBE in _farben([prompt])
         anderer = liste.get_option("details").prompt
-        assert isinstance(anderer, Text) and FRECH_FARBE not in _farben([anderer])
+        assert isinstance(anderer, Text) and ROAST_FARBE not in _farben([anderer])
 
 
 def test_eigener_text_ersetzt_die_vorgabe(tmp_path: Path) -> None:
@@ -110,8 +110,8 @@ async def test_text_in_den_einstellungen_pflegen() -> None:
     app = _app(_agent())
     async with app.run_test(size=(160, 45)) as pilot:
         app.action_show_settings()
-        await _warte(pilot, lambda: bool(app.screen.query("#set-frecher-ton")))
-        feld = app.screen.query_one("#set-frecher-ton", TextArea)
+        await _warte(pilot, lambda: bool(app.screen.query("#set-roast-text")))
+        feld = app.screen.query_one("#set-roast-text", TextArea)
         assert feld.text == eigenleben.EIN["de"]
         feld.text = "Sei knurrig."
         await pilot.press("ctrl+s")
@@ -119,10 +119,10 @@ async def test_text_in_den_einstellungen_pflegen() -> None:
         assert app._eigener_ton() == "Sei knurrig."
 
         app.action_show_settings()
-        await _warte(pilot, lambda: bool(app.screen.query("#set-frecher-ton")))
+        await _warte(pilot, lambda: bool(app.screen.query("#set-roast-text")))
         screen = app.screen
         assert isinstance(screen, EinstellungenScreen)
-        assert screen.query_one("#set-frecher-ton", TextArea).text == "Sei knurrig."
+        assert screen.query_one("#set-roast-text", TextArea).text == "Sei knurrig."
         screen._ton_zuruecksetzen()
         await pilot.press("ctrl+s")
         await _warte(pilot, lambda: not isinstance(app.screen, EinstellungenScreen))

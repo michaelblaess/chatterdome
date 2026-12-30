@@ -1,4 +1,4 @@
-"""Neue Sitzung per Rechtsklick, normal und frech."""
+"""Neue Sitzung per Rechtsklick, normal und im Roast Mode."""
 
 from __future__ import annotations
 
@@ -10,11 +10,12 @@ import pytest
 from stille_quelle import StilleQuelle
 from textual_widgets import ContextMenuScreen
 
+from chatterdome import i18n
 from chatterdome.kern import eigenleben
 from chatterdome.kern.einstellungen import Einstellungen
 from chatterdome.kern.modelle import Agent
 from chatterdome.tui import starter
-from chatterdome.tui.app import ChatterdomeApp
+from chatterdome.tui.app import ChatterdomeApp, _nur_hier
 from chatterdome.tui.widgets.agenten_tabelle import AgentenTabelle
 
 
@@ -63,18 +64,18 @@ async def test_neue_sitzung_im_ordner_des_agenten(
         assert app._eigenleben == []
 
 
-async def test_freche_sitzung_kennt_die_regeln_ab_dem_start(
+async def test_roast_sitzung_kennt_die_regeln_ab_dem_start(
     starts: list[dict[str, Any]], tmp_path: Path
 ) -> None:
     app = _app(_agent())
     async with app.run_test(size=(140, 45)):
         app._menue_ziel = _agent(cwd=str(tmp_path))
-        app._menue_gewaehlt("neue_freche_sitzung")
+        app._menue_gewaehlt("neue_roast_sitzung")
         kennung_schalter, sitzung, datei_schalter, datei = starts[0]["claude_argumente"]
         assert (kennung_schalter, datei_schalter) == (
             "--session-id", "--append-system-prompt-file")
         text = Path(datei).read_text(encoding="utf-8")
-        assert text.startswith("Frecher Ton an") and "Quittiere" not in text
+        assert text.startswith("Roast Mode an") and "Quittiere" not in text
         assert app._eigenleben == [sitzung], "das Menue bietet sonst nicht das Abschalten an"
         assert Einstellungen().laden()["eigenleben"] == [sitzung]
 
@@ -85,7 +86,7 @@ async def test_verschwundener_ordner_startet_nichts(
     app = _app(_agent())
     async with app.run_test(size=(140, 45)):
         app._menue_ziel = _agent(cwd=str(tmp_path / "weg"))
-        app._menue_gewaehlt("neue_freche_sitzung")
+        app._menue_gewaehlt("neue_roast_sitzung")
         assert starts == []
         assert app._eigenleben == []
 
@@ -94,7 +95,7 @@ async def test_fehlstart_wird_nicht_gemerkt(monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setattr(starter, "starte_lokal", lambda *_, **__: "kein Terminal")
     app = _app(_agent())
     async with app.run_test(size=(140, 45)):
-        app._sitzung_starten(frech=True)
+        app._sitzung_starten(roast=True)
         assert app._eigenleben == []
 
 
@@ -143,3 +144,11 @@ def test_neustart_behaelt_den_ton(monkeypatch: pytest.MonkeyPatch, tmp_path: Pat
     argumente = eigenleben.startargumente("de", tmp_path)
     starter.starte_resume("s1", claude_argumente=argumente)
     assert befehle[0][1:] == ["--resume", "s1", *argumente]
+
+
+@pytest.mark.parametrize("sprache", ["de", "en"])
+def test_grund_passt_ins_menue(sprache: str) -> None:
+    """Bei fernen Agenten haengt der Grund an der Beschriftung, das Menue kuerzt ab 50 Zeichen."""
+    i18n.load_locale(sprache)
+    for schluessel in ("menu.new_here", "menu.new_wit_here"):
+        assert len(_nur_hier(i18n.t(schluessel), False)) <= ContextMenuScreen._MAX_LABEL_WIDTH

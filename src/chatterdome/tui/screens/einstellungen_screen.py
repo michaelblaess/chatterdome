@@ -99,7 +99,7 @@ class EinstellungenScreen(BaseSettingsScreen):
         height: 8;
         border: round $surface-lighten-2;
     }
-    EinstellungenScreen #set-frecher-ton {
+    EinstellungenScreen #set-roast-text {
         height: 12;
         border: round $surface-lighten-2;
     }
@@ -124,9 +124,9 @@ class EinstellungenScreen(BaseSettingsScreen):
         if self._reiter:
             self.query_one(TabbedContent).active = self._reiter
 
-    @on(Button.Pressed, "#set-frecher-ton-vorgabe")
+    @on(Button.Pressed, "#set-roast-text-vorgabe")
     def _ton_zuruecksetzen(self) -> None:
-        self.query_one("#set-frecher-ton", TextArea).text = eigenleben.regeln(current_language())
+        self.query_one("#set-roast-text", TextArea).text = eigenleben.regeln(current_language())
 
     # -- Namenspool -----------------------------------------------------
 
@@ -290,14 +290,14 @@ class EinstellungenScreen(BaseSettingsScreen):
                 yield Checkbox(
                     t(f"hint.rule_{regel}"), value=regel not in aus, id=f"set-hinweis-{regel}")
 
-        with TabPane(t("settings.tab_wit"), id="tab-frech"), VerticalScroll():
+        with TabPane(t("settings.tab_wit"), id="tab-roast"), VerticalScroll():
             yield Static(t("settings.wit_hint"), classes="hint")
             yield TextArea(
                 eigenleben.regeln(
-                    current_language(), str(self._settings.get("frecher_ton") or "")),
-                id="set-frecher-ton",
+                    current_language(), str(self._settings.get("roast_text") or "")),
+                id="set-roast-text",
             )
-            yield Button(t("settings.wit_reset"), id="set-frecher-ton-vorgabe")
+            yield Button(t("settings.wit_reset"), id="set-roast-text-vorgabe")
 
         with TabPane(t("settings.tab_update"), id="tab-update"), VerticalScroll():
             with Horizontal(classes="settings-row"):
@@ -341,8 +341,8 @@ class EinstellungenScreen(BaseSettingsScreen):
         settings["nur_lokal"] = self.query_one("#set-nur-lokal", Checkbox).value
         settings["hinweise_aus"] = [
             r for r in REGELN if not self.query_one(f"#set-hinweis-{r}", Checkbox).value]
-        settings["frecher_ton"] = eigenleben.abweichung(
-            self.query_one("#set-frecher-ton", TextArea).text, current_language())
+        settings["roast_text"] = eigenleben.abweichung(
+            self.query_one("#set-roast-text", TextArea).text, current_language())
         stil = self.query_one("#set-keymap-style", Select).value
         settings["keymap_style"] = stil if isinstance(stil, str) else ""
         settings["keymap_vim"] = self.query_one("#set-keymap-vim", Checkbox).value

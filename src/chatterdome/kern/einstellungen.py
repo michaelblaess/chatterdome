@@ -95,10 +95,10 @@ VORGABEN: dict[str, Any] = {
     "agenten_ansicht": "tabelle",
     # Abgeschaltete Regeln der Hinweise, siehe kern/hinweise.py.
     "hinweise_aus": [],
-    # Freche Sitzungen, siehe kern/eigenleben.py.
+    # Sitzungen im Roast Mode, siehe kern/eigenleben.py.
     "eigenleben": [],
-    # Eigener Text fuer den frechen Ton. Leer heisst: die Vorgabe.
-    "frecher_ton": "",
+    # Eigener Text fuer den Roast Mode. Leer heisst: die Vorgabe.
+    "roast_text": "",
 }
 
 

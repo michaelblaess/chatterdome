@@ -30,8 +30,8 @@ WARTE_STIL = "bold #1e1e1e on #f1c40f"
 """Wartet auf eine Entscheidung. Dunkel auf dem Gelb der Ampel, damit es sich vom
 blossen Arbeiten unterscheidet, ohne eine vierte Ampelfarbe einzufuehren."""
 
-FRECH_FARBE = "#ff5fa2"
-"""Kein Ton der Ampel: frech ist kein Zustand, sondern ein Wesenszug."""
+ROAST_FARBE = "#ff5fa2"
+"""Kein Ton der Ampel: der Roast Mode ist kein Zustand der Sitzung."""
 
 GEFLAGGT = "⚑"
 """Haengt am Namen, solange ``Bescheid, wenn fertig`` eingeschaltet ist."""
