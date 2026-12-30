@@ -1945,7 +1945,12 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):
 
     def _statuszeile_fuer_reiter(self) -> None:
         """Im Reiter Diskussion zeigt die Statuszeile deren Stand, sonst den des Bus."""
-        status = self.query_one("#status", StatusZeile)
+        try:
+            status = self.query_one("#status", StatusZeile)
+        except NoMatches:
+            # Beim Beenden kommt noch eine Nachricht der Diskussion an, wenn der
+            # Bildschirm schon abgebaut ist, wie in _auswahl_uebernehmen.
+            return
         aktiv = self.query_one("#bereiche", TabbedContent).active
         kennzahlen = None
         if aktiv == "tab-diskussion":

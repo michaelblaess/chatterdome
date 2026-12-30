@@ -1105,3 +1105,12 @@ class TestFenstertitel:
         monkeypatch.setattr(ChatterdomeApp, "is_headless", property(lambda _self: True))
         kopflos._fenstertitel_setzen()
         assert leer == still == []
+
+
+async def test_spaete_kennzahlen_nach_dem_abbau(quelle: FakeQuelle) -> None:
+    """In der CI (windows-latest, Python 3.13) am 30.12.2026 der Absturz beim Beenden."""
+    app = ChatterdomeApp(quelle=quelle)
+    app._frage_disclaimer = lambda: None  # type: ignore[method-assign]
+    async with app.run_test(size=(160, 50)):
+        await app.query_one("#status").remove()
+        app._statuszeile_fuer_reiter()
