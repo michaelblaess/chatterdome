@@ -17,7 +17,7 @@ import pytest
 from stille_quelle import StilleQuelle  # pytest legt tests/ in den Suchpfad
 from textual.widgets import DataTable, Static, TabbedContent
 
-from chatterdome.kern.suche import Suchindex
+from chatterdome.kern.suche import Suchindex, Treffer
 from chatterdome.kern.transkripte import ClaudeQuelle
 from chatterdome.tui.app import ChatterdomeApp
 from chatterdome.tui.widgets.such_panel import SuchPanel
@@ -80,15 +80,22 @@ async def _tippen(pilot: Any, app: ChatterdomeApp, text: str) -> None:
     ZUSTAND, mit echter Zeit dazwischen und einer Reissleine, damit ein Haenger
     die Suite nicht anhaelt.
 
-    Der Zustand ist die AENDERUNG der Fusszeile, nicht ein bestimmter Text:
-    was dort vorher stand, haengt davon ab, ob der Index gerade gebaut wurde.
+    Der Zustand ist die Antwort auf die GANZE Eingabe. Tippt die Maschine langsamer
+    als die Entprellung, kommt vorher schon eine auf den Anfang des Wortes.
     """
-    fuss = app.query_one("#such-fuss", Static)
-    vorher = str(fuss.content)
+    panel = app.query_one("#suche", SuchPanel)
+    gezeigt: list[str] = []
+    zeige = panel.zeige
+
+    def merken(treffer: list[Treffer], frage: str) -> None:
+        gezeigt.append(frage)
+        zeige(treffer, frage)
+
+    panel.zeige = merken  # type: ignore[method-assign]
     for zeichen in text:
         await pilot.press(zeichen)
     grenze = time.monotonic() + 5.0
-    while str(fuss.content) == vorher:
+    while not gezeigt or gezeigt[-1] != panel.frage:
         if time.monotonic() > grenze:
             raise AssertionError("die Suche hat nach 5 s nicht geantwortet")
         await pilot.pause(0.05)

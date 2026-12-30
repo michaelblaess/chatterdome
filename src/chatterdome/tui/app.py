@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import inspect
 import sqlite3
 import threading
 import time
@@ -13,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from textual import work
-from textual.app import App, ComposeResult
+from textual.app import App, ComposeResult, ScreenStackError
 from textual.containers import Horizontal, Vertical
 from textual.css.query import NoMatches
 from textual.notifications import SeverityLevel
@@ -352,6 +353,31 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):  # 
 
     def on_unmount(self) -> None:
         self._diskussion_abbrechen()
+
+    def call_from_thread(
+        self, callback: Callable[..., Any], *args: Any, **kwargs: Any
+    ) -> Any:
+        """Wie in Textual, nur ohne Fehler, wenn die Oberflaeche schon abgebaut ist.
+
+        Beim Beenden ist fast immer eine Abfrage unterwegs. Ihr Ergebnis suchte
+        dann Widgets, die es nicht mehr gibt, und die App endete mit einem Traceback.
+        """
+        async def ausfuehren() -> Any:
+            try:
+                ergebnis = callback(*args, **kwargs)
+                return await ergebnis if inspect.isawaitable(ergebnis) else ergebnis
+            except (NoMatches, ScreenStackError):
+                if self._abgebaut():
+                    return None
+                raise
+
+        return super().call_from_thread(ausfuehren)
+
+    def _abgebaut(self) -> bool:
+        try:
+            return not self.query("#bereiche")
+        except ScreenStackError:
+            return True
 
     def notify(
         self,

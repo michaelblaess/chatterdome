@@ -7,7 +7,10 @@ ueberstehen.
 
 from __future__ import annotations
 
+import asyncio
 import threading
+import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +18,7 @@ import pytest
 from rich.text import Text
 from stille_quelle import StilleQuelle  # pytest legt tests/ in den Suchpfad
 from textual.content import Content
+from textual.css.query import NoMatches
 from textual.widgets import Button, Checkbox, DataTable, Input, Static, TextArea
 from textual_widgets import LogPanel
 
@@ -58,6 +62,13 @@ def _app(quelle: StilleQuelle) -> ChatterdomeApp:
 async def _ruhe(pilot: Any, runden: int = 15) -> None:
     for _ in range(runden):
         await pilot.pause(0.01)
+
+
+async def _bis(pilot: Any, bedingung: Callable[[], bool], grenze: float = 10.0) -> None:
+    """Wartet auf einen Zustand statt auf eine Zeit: die CI ist langsamer als jeder Rechner."""
+    ende = time.monotonic() + grenze
+    while not bedingung() and time.monotonic() < ende:
+        await pilot.pause(0.02)
 
 
 async def _neu(app: ChatterdomeApp, pilot: Any, bestand: Bestand) -> None:
@@ -362,8 +373,8 @@ class TestDiskussionslauf:
         async with app.run_test(size=(160, 50)) as pilot:
             await _ruhe(pilot)
             app._diskussion_starten(self._auftrag())
-            await _ruhe(pilot, 30)
             panel = app.query_one("#diskussion", DiskussionsPanel)
+            await _bis(pilot, lambda: any("Platte voll" in m for m in _meldungen(app)))
             assert not panel.has_class("laeuft")
             assert app._diskussion_stopp is None
             assert any("Platte voll" in m for m in _meldungen(app))
@@ -380,12 +391,13 @@ class TestDiskussionslauf:
 
     async def test_beenden_haelt_den_ablauf_an(self, monkeypatch: pytest.MonkeyPatch) -> None:
         gesehen: list[bool] = []
-        laeuft = threading.Event()
+        laeuft, fertig = threading.Event(), threading.Event()
 
         def langsam(diskussion: Diskussion, _neu: Any, **werte: Any) -> Ergebnis:
             laeuft.set()
             gesehen.append(werte["stopp"].wait(5))
             werte["melden"]("raeume auf")  # Darf nach dem Ende nicht werfen.
+            fertig.set()
             return Ergebnis(diskussion)
 
         monkeypatch.setattr(debatte_ablauf, "ausfuehren", langsam)
@@ -393,10 +405,23 @@ class TestDiskussionslauf:
         async with app.run_test(size=(160, 50)) as pilot:
             await _ruhe(pilot)
             app._diskussion_starten(self._auftrag())
-            await _ruhe(pilot)
+            await _bis(pilot, laeuft.is_set)
             assert laeuft.is_set()
             await app.action_quit()
+        # Der Ablauf hat einen eigenen Strang, der nach der Oberflaeche endet.
+        assert await asyncio.to_thread(fertig.wait, 10)
         assert gesehen == [True]
+
+    async def test_abfrage_nach_dem_abbau_wirft_nicht(self) -> None:
+        # In der CI vom 30.12.2026: "No nodes match '#kopf'" beim Beenden.
+        app = _app(StilleQuelle())
+        async with app.run_test(size=(160, 50)) as pilot:
+            await _ruhe(pilot)
+            with pytest.raises(NoMatches):
+                await asyncio.to_thread(app.call_from_thread, app.query_one, "#gibtsnicht")
+            await app.query("#bereiche, #kopf").remove()
+            assert await asyncio.to_thread(
+                app.call_from_thread, app._namen_uebernehmen, Namenspool()) is None
 
     async def test_gleicher_name_auf_zwei_rechnern_wird_abgelehnt(self) -> None:
         app = _app(StilleQuelle(
