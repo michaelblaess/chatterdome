@@ -34,7 +34,7 @@ def _tokens(wert: int) -> str:
     return text.replace(".", ",") if current_language() == "de" else text
 
 
-class StatusZeile(StatusBar):  # type: ignore[misc]
+class StatusZeile(StatusBar):
     """Agenten, Auslastung, offene Auftraege, Verbrauch."""
 
     def __init__(self, **kwargs: Any) -> None:

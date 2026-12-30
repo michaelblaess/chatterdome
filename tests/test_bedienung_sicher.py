@@ -523,11 +523,13 @@ class TestEinstellungenWirken:
 
         monkeypatch.setattr(app._suchindex, "aktualisiere", gezaehlt)
         async with app.run_test(size=(160, 50)) as pilot:
-            for ziel in ("tab-suche", "tab-agenten", "tab-suche"):
+            # Auch auf den erwarteten Lauf warten: unter Last kommt TabActivated spaeter
+            # an als die erste Abfrage, und der Reiter waere schon wieder gewechselt.
+            for ziel, erwartet in (("tab-suche", 1), ("tab-agenten", 1), ("tab-suche", 2)):
                 app._wechsle_reiter(ziel)
                 for _ in range(200):
                     await pilot.pause(0.02)
-                    if not app._index_laeuft:
+                    if len(laeufe) >= erwartet and not app._index_laeuft:
                         break
             assert len(laeufe) == 2
 

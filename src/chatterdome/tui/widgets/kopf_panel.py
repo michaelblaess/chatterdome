@@ -52,7 +52,7 @@ def _rechner_anzeige() -> str:
     return f"{name} ({t('demo.marker')})" if umgebung.demo() else name
 
 
-class KopfPanel(InfoHeader):  # type: ignore[misc]
+class KopfPanel(InfoHeader):
     """Vier Spalten: Betrieb, Technik, Netz, Namen."""
 
     def __init__(self, bus_datei: Path, **kwargs: Any) -> None:

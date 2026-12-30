@@ -136,7 +136,7 @@ def _nur_hier(beschriftung: str, moeglich: bool) -> str:
     return beschriftung if moeglich else f"{beschriftung} ({t('menu.only_here')})"
 
 
-class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):  # type: ignore[misc]
+class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):
     """Beobachtet die laufenden Sitzungen und verteilt Auftraege."""
 
     CSS_PATH = "app.tcss"

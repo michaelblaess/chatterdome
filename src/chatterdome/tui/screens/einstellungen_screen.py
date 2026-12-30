@@ -63,7 +63,7 @@ def _bus_datei() -> Path:
     return Path.home() / ".claude" / "bus" / (umgebung.rechnername().upper() or "?") / "bus.db"
 
 
-class EinstellungenScreen(BaseSettingsScreen):  # type: ignore[misc]
+class EinstellungenScreen(BaseSettingsScreen):
     """Mesh, Namenspool, Terminal, Aktualisierung, Tastatur und Datenbank."""
 
     DEFAULT_CSS = """
@@ -316,10 +316,10 @@ class EinstellungenScreen(BaseSettingsScreen):  # type: ignore[misc]
             settings["aktualisierung_sekunden"] = 5
 
         for i, schluessel in enumerate(sorted(self._pools)):
-            feld = self.query(f"#pool-liste-{i}")
-            if not feld:
+            treffer = self.query(f"#pool-liste-{i}")
+            if not treffer:
                 continue
-            roh = str(feld.first(Input).value)
+            roh = str(treffer.first(Input).value)
             self._pools[schluessel] = [n.strip() for n in roh.split(",") if n.strip()]
         auswahl = self.query("#set-pool-aktiv")
         if auswahl:
