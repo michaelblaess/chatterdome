@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 from rich.text import Text
 from textual.widgets import Button, DataTable, Input
+from textual_widgets import ContextMenuScreen
 
 from chatterdome import i18n
 from chatterdome.i18n import t
@@ -364,7 +365,7 @@ class TestBedienung:
                 await pilot.pause()
                 if type(app.screen).__name__ == "ContextMenuScreen":
                     break
-            assert type(app.screen).__name__ == "ContextMenuScreen"
+            assert isinstance(app.screen, ContextMenuScreen)
 
     async def test_schnellbefehl_fuellt_nur_das_feld(self, quelle: FakeQuelle) -> None:
         """Der Text landet im Eingabefeld - gesendet wird bewusst separat."""
@@ -685,7 +686,8 @@ class TestNeustart:
         gerufen: list[tuple[str, str]] = []
 
         def fake_resume(
-            session_id: str, verzeichnis: str = "", einstellungen: object = None
+            session_id: str, verzeichnis: str = "", einstellungen: object = None,
+            *, claude_argumente: object = None,
         ) -> str:
             gerufen.append((session_id, verzeichnis))
             return ""
@@ -716,7 +718,7 @@ class TestNeustart:
         monkeypatch.setattr(
             starter_modul,
             "starte_resume",
-            lambda sid, wd="", e=None: lokal_gerufen.append(sid) or "",  # type: ignore[func-returns-value]
+            lambda sid, wd="", e=None, **_: lokal_gerufen.append(sid) or "",  # type: ignore[func-returns-value]
         )
         monkeypatch.setattr(zeit_modul, "sleep", lambda _s: None)
 
@@ -1050,7 +1052,7 @@ class TestKeinZweitesFensterAufEinemGespraech:
         monkeypatch.setattr(
             starter_modul,
             "starte_resume",
-            lambda sid, wd="", e=None: gerufen.append(sid) or "",  # type: ignore[func-returns-value]
+            lambda sid, wd="", e=None, **_: gerufen.append(sid) or "",  # type: ignore[func-returns-value]
         )
         monkeypatch.setattr(zeit_modul, "sleep", lambda _s: None)
 

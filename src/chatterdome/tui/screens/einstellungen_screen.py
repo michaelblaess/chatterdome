@@ -10,12 +10,22 @@ from typing import Any
 from textual import on
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
-from textual.widgets import Button, Checkbox, Input, Label, Select, Static, TabPane, TextArea
+from textual.widgets import (
+    Button,
+    Checkbox,
+    Input,
+    Label,
+    Select,
+    Static,
+    TabbedContent,
+    TabPane,
+    TextArea,
+)
 from textual_widgets import BaseSettingsScreen
 from textual_widgets.keymap import KeymapStyle
 
-from chatterdome.i18n import t
-from chatterdome.kern import absturz, einstellungen, umgebung
+from chatterdome.i18n import current_language, t
+from chatterdome.kern import absturz, eigenleben, einstellungen, umgebung
 from chatterdome.kern.hinweise import REGELN
 from chatterdome.kern.terminals import AUTOMATISCH, auswahl
 
@@ -89,17 +99,34 @@ class EinstellungenScreen(BaseSettingsScreen):
         height: 8;
         border: round $surface-lighten-2;
     }
+    EinstellungenScreen #set-roast-text {
+        height: 12;
+        border: round $surface-lighten-2;
+    }
     EinstellungenScreen #set-terminal-suchen {
         margin-left: 1;
         min-width: 12;
     }
     """
 
-    def __init__(self, werte: dict[str, Any], **kwargs: Any) -> None:
+    def __init__(self, werte: dict[str, Any], *, reiter: str = "", **kwargs: Any) -> None:
+        """
+        :param werte: Die geladenen Einstellungen.
+        :param reiter: Kennung des Reiters, der zuerst offen ist. Leer fuer den ersten.
+        """
         super().__init__(werte, **kwargs)
+        self._reiter = reiter
         self._pools: dict[str, list[str]] = {}
         self._aktiv = ""
         self._pool_laden()
+
+    def on_mount(self) -> None:
+        if self._reiter:
+            self.query_one(TabbedContent).active = self._reiter
+
+    @on(Button.Pressed, "#set-roast-text-vorgabe")
+    def _ton_zuruecksetzen(self) -> None:
+        self.query_one("#set-roast-text", TextArea).text = eigenleben.regeln(current_language())
 
     # -- Namenspool -----------------------------------------------------
 
@@ -263,6 +290,15 @@ class EinstellungenScreen(BaseSettingsScreen):
                 yield Checkbox(
                     t(f"hint.rule_{regel}"), value=regel not in aus, id=f"set-hinweis-{regel}")
 
+        with TabPane(t("settings.tab_wit"), id="tab-roast"), VerticalScroll():
+            yield Static(t("settings.wit_hint"), classes="hint")
+            yield TextArea(
+                eigenleben.regeln(
+                    current_language(), str(self._settings.get("roast_text") or "")),
+                id="set-roast-text",
+            )
+            yield Button(t("settings.wit_reset"), id="set-roast-text-vorgabe")
+
         with TabPane(t("settings.tab_update"), id="tab-update"), VerticalScroll():
             with Horizontal(classes="settings-row"):
                 yield Label(t("settings.update_method"))
@@ -305,6 +341,8 @@ class EinstellungenScreen(BaseSettingsScreen):
         settings["nur_lokal"] = self.query_one("#set-nur-lokal", Checkbox).value
         settings["hinweise_aus"] = [
             r for r in REGELN if not self.query_one(f"#set-hinweis-{r}", Checkbox).value]
+        settings["roast_text"] = eigenleben.abweichung(
+            self.query_one("#set-roast-text", TextArea).text, current_language())
         stil = self.query_one("#set-keymap-style", Select).value
         settings["keymap_style"] = stil if isinstance(stil, str) else ""
         settings["keymap_vim"] = self.query_one("#set-keymap-vim", Checkbox).value

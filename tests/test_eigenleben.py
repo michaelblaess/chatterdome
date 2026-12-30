@@ -23,7 +23,7 @@ def test_beide_sprachen_und_kein_slash_am_anfang(sprache: str) -> None:
 
 
 def test_unbekannte_sprache_bekommt_englisch() -> None:
-    assert eigenleben.auftrag(True, "fr") == eigenleben.EIN["en"]
+    assert eigenleben.auftrag(True, "fr").startswith(eigenleben.EIN["en"])
 
 
 def test_merkliste() -> None:
@@ -71,7 +71,7 @@ async def test_schalter_schickt_regeln_und_merkt_sich_den_stand() -> None:
         app._menue_ziel = _agent()
         app._menue_gewaehlt("eigenleben")
         await _warte(pilot, lambda: app._eigenleben == ["s1"])
-        assert quelle.gesendet == [("Vega", "TESTHOST", eigenleben.EIN["de"])]
+        assert quelle.gesendet == [("Vega", "TESTHOST", eigenleben.auftrag(True, "de"))]
         assert Einstellungen().laden()["eigenleben"] == ["s1"]
         app._menue_gewaehlt("eigenleben")
         await _warte(pilot, lambda: app._eigenleben == [])

@@ -22,6 +22,7 @@ from chatterdome.tui.widgets.agenten_anzeige import (
     BLINK_STIL,
     GEFLAGGT,
     GETEILTER_ORDNER,
+    ROAST_FARBE,
     WARTE_STIL,
     _alter,
     _aufgabe,
@@ -217,6 +218,13 @@ class AgentenTabelle(Vertical):
             super().__init__()
             self.agent = agent
 
+    class FreieFlaeche(Message):
+        """Rechtsklick neben die Agenten."""
+
+        def __init__(self, bei: tuple[int, int]) -> None:
+            super().__init__()
+            self.bei = bei
+
     class MenueGewuenscht(Message):
         """Rechtsklick auf einen Agenten."""
 
@@ -267,6 +275,8 @@ class AgentenTabelle(Vertical):
         self._auswahl: Agent | None = None
         """Wer gewaehlt ist oder es war, bis er verschwand."""
         self._beobachtet: frozenset[str] = frozenset()
+        self._roast: frozenset[str] = frozenset()
+        """Sitzungen, die im Roast Mode sind."""
         self._ordnergruppen: dict[str, list[str]] = {}
         self._absteigend = True
         self._kopf: list[str] = []
@@ -411,6 +421,11 @@ class AgentenTabelle(Vertical):
         self._beobachtet = frozenset(kennungen)
         self._neu_aufbauen()
 
+    def roast_zeigen(self, sitzungen: Iterable[str]) -> None:
+        """Kennzeichnet die Sitzungen, die im Roast Mode sind."""
+        self._roast = frozenset(sitzungen)
+        self._neu_aufbauen()
+
     # -- intern ---------------------------------------------------------
 
     def _cursor_auf(self, zeile: int) -> None:
@@ -503,7 +518,7 @@ class AgentenTabelle(Vertical):
         if gleich:
             self._auswahl_wiederfinden(tabelle)
         self.query_one("#agenten-kacheln", AgentenKacheln).zeigen(
-            sichtbar, self._anzeigename, self._cursorzeile()
+            sichtbar, self._anzeigename, self._cursorzeile(), self._roast
         )
         self.post_message(self.Ausgewaehlt(self.markierter))
 
@@ -545,6 +560,8 @@ class AgentenTabelle(Vertical):
             self._anzeigename(a) + (" *" if a.selbst else ""),
             style="bold" if a.selbst else "",
         )
+        if a.session_id in self._roast:
+            name.append(f" {t('wit.mark')}", style=f"bold {ROAST_FARBE}")
         # Verwaist: laeuft, aber seit einem Tag ruehrt sich nichts. Die Ampel
         # bleibt bewusst gruen - die Sitzung KANN Auftraege annehmen, sie tut
         # nur nichts. Markiert wird deshalb das Alter, denn genau das ist der
@@ -674,6 +691,13 @@ class AgentenTabelle(Vertical):
 
     def on_agenten_kacheln_gewaehlt(self, ereignis: AgentenKacheln.Gewaehlt) -> None:
         self._cursor_auf(ereignis.index)
+
+    def on_click(self, event: events.Click) -> None:
+        # Klicks auf eine Zeile oder Kachel kommen hier nicht an, die halten
+        # AgentenDaten und AgentenKachel auf.
+        if event.button == 3 and isinstance(event.widget, AgentenDaten | AgentenKacheln):
+            event.stop()
+            self.post_message(self.FreieFlaeche((event.screen_x, event.screen_y)))
 
     def on_agenten_kacheln_aufgerufen(self, ereignis: AgentenKacheln.Aufgerufen) -> None:
         agent = self._bei_zeile(ereignis.index)

@@ -85,12 +85,17 @@ https://github.com/user-attachments/assets/c0456572-c8f9-4da3-a7f3-c49b322cc195
   session has been waiting for an answer for a while, has been idle for more than 24 hours or carries
   a large context, two work in the same directory at the same time, the subscription window is almost
   used up, or memory notes exist only on this computer, neither pushed nor in the cloud nor on a
-  network drive. Fixed rules, no tokens. A click jumps to the session, a right-click hides a hint or turns
-  its rule off. Windows with fewer than 30 rows do not show the hints.
-- **A life of its own, an experiment.** Switch it on in an agent's context menu and the agent may be
-  cheeky and quick-witted in the chat: at most one punchline per answer, never at a person's expense
-  and never in code, commits or documents. The session receives the rules as a task, which costs
-  tokens once. They are forgotten after `/clear` and possibly after `/compact`.
+  network drive. Fixed rules, no tokens. A click jumps to the session, a right-click hides a hint, turns
+  its rule off or shows all rules in the settings. Windows with fewer than 30 rows do not show the hints.
+- **New session with a right-click.** On an agent it starts in that agent's directory, on empty space
+  in the directory of the app. It opens in the terminal chosen in the settings.
+- **Roast Mode, an experiment.** The agent no longer spares your feelings in the chat and goes for you
+  directly: decisions, code, excuses. You still get the solution. Looks, origin, health and people who
+  are not present stay off limits, and with data loss, security and risky steps it stays factual.
+  Code, commits and documents are not affected. Turn it on in the context menu, for a running session
+  or right away with a new one. The robot then sticks out its tongue, and the agent is marked "roast".
+  You can edit the rules in the settings. A running session receives them as a task, which costs
+  tokens once, and forgets them after `/clear`. A new one knows them from the start.
 - **Tell me when it is done.** Switch it on in an agent's context menu and the app notifies you
   once, as soon as the agent has finished. This works while the app is open.
 - **Subscription usage.** The 5-hour and the 7-day window are shown in the frame above the tabs

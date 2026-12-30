@@ -56,7 +56,8 @@ def starte_lokal(
 
 
 def starte_resume(session_id: str, verzeichnis: str = "",
-                  einstellungen: dict[str, Any] | None = None) -> str:
+                  einstellungen: dict[str, Any] | None = None,
+                  *, claude_argumente: list[str] | None = None) -> str:
     """Setzt eine bestehende Sitzung in einem neuen Terminalfenster fort.
 
     Bewusst NICHT ueber ``chatterdome start``: das vergibt einen Namen aus dem
@@ -66,12 +67,14 @@ def starte_resume(session_id: str, verzeichnis: str = "",
     Agent kommt also unter seinem alten Namen zurueck.
 
     :param session_id: Kennung der fortzusetzenden Sitzung.
+    :param claude_argumente: weitere Argumente fuer claude.
     :returns: leere Zeichenkette bei Erfolg, sonst die Fehlermeldung.
     """
     if not session_id:
         return "Keine Sitzungskennung bekannt - ohne sie gibt es nichts fortzusetzen."
     claude = os.environ.get("CLAUDE_CODE_EXECPATH") or shutil.which("claude") or "claude"
-    return _oeffne([claude, "--resume", session_id], verzeichnis, einstellungen)
+    befehl = [claude, "--resume", session_id, *(claude_argumente or [])]
+    return _oeffne(befehl, verzeichnis, einstellungen)
 
 
 def _oeffne(

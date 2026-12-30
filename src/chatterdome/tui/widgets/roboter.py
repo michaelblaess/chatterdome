@@ -81,6 +81,7 @@ _AUGE_WACH = "#d8f6ff"
 _AUGE_ARBEIT = "#f1c40f"
 _AUGE_SCHLAF = "#6b7c8c"
 _AUGE_AUS = "#e74c3c"
+_ZUNGE = "#ff5fa2"
 
 
 class Gesicht(Enum):
@@ -141,6 +142,16 @@ def _gesichtspunkte(gesicht: Gesicht, blick: int) -> list[tuple[int, int]]:
     return [*augen, (5, 6), (10, 6), *((x, 7) for x in range(6, 10))]
 
 
+def _roast(raster: list[list[str]], blick: int) -> None:
+    """Schraege Augen und eine Zunge, die ueber den Bildschirmrand haengt."""
+    # Die inneren oberen Ecken weg: das liest sich als zusammengezogene Brauen.
+    for x in (6, 9):
+        if raster[3][x + blick] == "E":
+            raster[3][x + blick] = "S"
+    for x in (8, 9):
+        raster[8][x] = "Z"
+
+
 def _augenfarbe(gesicht: Gesicht) -> str:
     if gesicht is Gesicht.ARBEITET:
         return _AUGE_ARBEIT
@@ -155,6 +166,7 @@ def zeichne(
     licht: str,
     blick: int = 0,
     gedimmt: bool = False,
+    roast: bool = False,
 ) -> list[Text]:
     """Zeichnet den Roboter dieses Namens.
 
@@ -163,11 +175,14 @@ def zeichne(
     :param licht: Farbe des Antennenlichts.
     :param blick: Versatz der Augen, -1 bis 1.
     :param gedimmt: Ob das Gehaeuse abgedunkelt wird, fuer verwaiste und tote Sitzungen.
+    :param roast: Ob er die Zunge herausstreckt. Schlafend und tot tut er das nicht.
     :returns: Eine Textzeile je zwei Pixelzeilen, jede ``BREITE`` Zeichen lang.
     """
     raster = [list(zeile) for zeile in _KOEPFE[kopf_nummer(name)]]
     for x, y in _gesichtspunkte(gesicht, blick):
         raster[y][x] = "E"
+    if roast and gesicht not in (Gesicht.SCHLAEFT, Gesicht.AUS):
+        _roast(raster, blick)
 
     gehaeuse = gehaeusefarbe(name)
     farben = {
@@ -175,6 +190,7 @@ def zeichne(
         "S": _BILDSCHIRM,
         "A": licht,
         "E": _augenfarbe(gesicht),
+        "Z": _ZUNGE,
     }
     zeilen: list[Text] = []
     for y in range(0, HOEHE, 2):
