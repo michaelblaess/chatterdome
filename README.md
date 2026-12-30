@@ -85,13 +85,14 @@ https://github.com/user-attachments/assets/c0456572-c8f9-4da3-a7f3-c49b322cc195
   session has been waiting for an answer for a while, has been idle for more than 24 hours or carries
   a large context, two work in the same directory at the same time, the subscription window is almost
   used up, or memory notes exist only on this computer, neither pushed nor in the cloud nor on a
-  network drive. Fixed rules, no tokens. A click jumps to the session, a right-click hides a hint or turns
-  its rule off. Windows with fewer than 30 rows do not show the hints.
+  network drive. Fixed rules, no tokens. A click jumps to the session, a right-click hides a hint, turns
+  its rule off or shows all rules in the settings. Windows with fewer than 30 rows do not show the hints.
 - **New session with a right-click.** On an agent it starts in that agent's directory, on empty space
   in the directory of the app. It opens in the terminal chosen in the settings.
-- **Turn it evil, an experiment.** The agent may be cheeky and quick-witted in the chat: at most one
+- **Make it cheeky, an experiment.** The agent may be cheeky and quick-witted in the chat: at most one
   punchline per answer, never at a person's expense and never in code, commits or documents. Use the
-  context menu for a running session, or start a "New evil session" right away. A running one
+  context menu for a running session, or start a "New cheeky session" right away. The robot then sticks out
+  its tongue, and the agent is marked "cheeky". You can edit the rules in the settings. A running one
   receives the rules as a task, which costs tokens once, and forgets them after `/clear`. A new one
   knows them from the start.
 - **Tell me when it is done.** Switch it on in an agent's context menu and the app notifies you

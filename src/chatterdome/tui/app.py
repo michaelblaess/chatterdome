@@ -74,7 +74,7 @@ from chatterdome.kern.umgebung import rechnername
 from chatterdome.tui import keymap
 from chatterdome.tui.schutz import klartext, woertlich
 from chatterdome.tui.starter import oeffne_ordner
-from chatterdome.tui.widgets.agenten_anzeige import _wartetext
+from chatterdome.tui.widgets.agenten_anzeige import FRECH_FARBE, _wartetext
 from chatterdome.tui.widgets.agenten_tabelle import AgentenTabelle
 from chatterdome.tui.widgets.bus_detail import BusDetail
 from chatterdome.tui.widgets.bus_tabelle import BusTabelle
@@ -371,6 +371,7 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):
             self.query_one("#log", LogPanel).hide()
         # Sonst liegt der Fokus auf dem Protokoll, und die Pfeiltasten tun nichts
         # Erkennbares.
+        self.query_one("#agenten", AgentenTabelle).freche(self._eigenleben)
         self.query_one("#agenten", AgentenTabelle).fokussiere()
         self.aktualisieren()
         self.namen_laden()
@@ -668,6 +669,8 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):
                    ContextMenuItem.separator()] if agent else []),
                 ContextMenuItem("ausblenden", t("hint.menu_hide")),
                 ContextMenuItem("abschalten", t("hint.menu_off")),
+                ContextMenuItem.separator(),
+                ContextMenuItem("einstellungen", t("hint.menu_settings")),
             ], at=ereignis.bei),
             callback=self._hinweis_menue_gewaehlt,
         )
@@ -679,6 +682,9 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):
         if auswahl == "sichern":
             if self._hinweis_agent is not None and self._waehle(self._hinweis_agent):
                 self._schnellbefehl("learn")
+            return
+        if auswahl == "einstellungen":
+            self._einstellungen_oeffnen("tab-hinweise")
             return
         if auswahl == "ausblenden":
             self._hinweise_verborgen |= hinweis.schluessel
@@ -736,12 +742,20 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):
             self.notify(t("watch.off", name=name))
         tabelle.beobachten(self._beobachtet)
 
+    def _eigener_ton(self) -> str:
+        return str(self._einstellungen.laden().get("frecher_ton") or "")
+
+    def _frech_merken(self, sitzung: str, an: bool) -> None:
+        self._eigenleben = eigenleben.umgeschaltet(self._eigenleben, sitzung, an)
+        self._merken({"eigenleben": self._eigenleben})
+        self.query_one("#agenten", AgentenTabelle).freche(self._eigenleben)
+
     def _eigenleben_umschalten(self, agent: Agent) -> None:
         """Schickt der Sitzung die Regeln. Gemerkt wird erst, was angekommen ist."""
         if self._demo_gesperrt():
             return
         an = agent.session_id not in self._eigenleben
-        text = eigenleben.auftrag(an, current_language())
+        text = eigenleben.auftrag(an, current_language(), self._eigener_ton())
         if (kennung(agent), text) in self._unterwegs:
             return
         self._unterwegs.add((kennung(agent), text))
@@ -760,8 +774,7 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):
             self._schreibe_log(t("log.send_failed", name=name, fehler=fehler), "error")
             self.notify(fehler, severity="error")
             return
-        self._eigenleben = eigenleben.umgeschaltet(self._eigenleben, agent.session_id, an)
-        self._merken({"eigenleben": self._eigenleben})
+        self._frech_merken(agent.session_id, an)
         self.notify(t("wit.on" if an else "wit.off", name=name))
 
     @work(thread=True, group="meldung")
@@ -1305,9 +1318,12 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):
             self._angaben_kopieren(agent)
 
     def on_agenten_tabelle_menue_gewuenscht(self, ereignis: AgentenTabelle.MenueGewuenscht) -> None:
-        from textual_widgets import ContextMenuItem, ContextMenuScreen
+        from textual_widgets import ContextMenuItem
+
+        from chatterdome.tui.widgets.farbmenue import FarbMenue
 
         agent = ereignis.agent
+        frech = agent.session_id in self._eigenleben
         self._menue_ziel = agent
         hier = agent.rechner.upper() == self._bestand.rechner.upper()
         eintraege = [
@@ -1327,7 +1343,7 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):
             ),
             ContextMenuItem(
                 "eigenleben",
-                t("menu.wit_off") if agent.session_id in self._eigenleben else t("menu.wit_on"),
+                t("menu.wit_off") if frech else t("menu.wit_on"),
                 enabled=not agent.selbst and agent.erreichbar and bool(agent.session_id),
             ),
             ContextMenuItem.separator(),
@@ -1341,7 +1357,7 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):
                 enabled=hier and bool(agent.cwd),
             ),
             ContextMenuItem(
-                "neue_boese_sitzung",
+                "neue_freche_sitzung",
                 _nur_hier(t("menu.new_wit_here"), hier),
                 enabled=hier and bool(agent.cwd),
             ),
@@ -1350,7 +1366,10 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):
             ContextMenuItem("stop", _nur_hier(t("menu.stop"), hier), enabled=hier),
         ]
         self.push_screen(
-            ContextMenuScreen(eintraege, at=ereignis.bei),
+            FarbMenue(eintraege, at=ereignis.bei, farben={
+                # Eingeschaltet als Flaeche, sonst nur als Schrift.
+                "eigenleben": f"bold #10161c on {FRECH_FARBE}" if frech else FRECH_FARBE,
+            }),
             callback=self._menue_gewaehlt,
         )
 
@@ -1360,14 +1379,14 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):
         self.push_screen(
             ContextMenuScreen([
                 ContextMenuItem("normal", t("menu.new")),
-                ContextMenuItem("boese", t("menu.new_wit")),
+                ContextMenuItem("frech", t("menu.new_wit")),
             ], at=ereignis.bei),
             callback=self._freie_flaeche_gewaehlt,
         )
 
     def _freie_flaeche_gewaehlt(self, auswahl: str | None) -> None:
         if auswahl is not None:
-            self._sitzung_starten(boese=auswahl == "boese")
+            self._sitzung_starten(frech=auswahl == "frech")
 
     def _menue_gewaehlt(self, auswahl: str | None) -> None:
         agent = self._menue_ziel
@@ -1399,8 +1418,8 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):
             self.query_one("#agenten", AgentenTabelle).setze_filter(agent.rechner)
         elif auswahl == "update":
             self._update_starten(agent.rechner)
-        elif auswahl in {"neue_sitzung", "neue_boese_sitzung"}:
-            self._sitzung_starten(agent.cwd, boese=auswahl == "neue_boese_sitzung")
+        elif auswahl in {"neue_sitzung", "neue_freche_sitzung"}:
+            self._sitzung_starten(agent.cwd, frech=auswahl == "neue_freche_sitzung")
         elif auswahl == "neustart":
             self._neustart_fragen(agent)
         elif auswahl == "stop":
@@ -2309,10 +2328,14 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):
         self._merken({"agenten_ansicht": ansicht})
 
     def action_show_settings(self) -> None:
+        self._einstellungen_oeffnen()
+
+    def _einstellungen_oeffnen(self, reiter: str = "") -> None:
         from chatterdome.tui.screens.einstellungen_screen import EinstellungenScreen
 
         self.push_screen(
-            EinstellungenScreen(self._einstellungen.laden(), lang=current_language()),
+            EinstellungenScreen(
+                self._einstellungen.laden(), lang=current_language(), reiter=reiter),
             callback=self._einstellungen_geschlossen,
         )
 
@@ -2409,13 +2432,14 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):
 
     def _regelargumente(self) -> list[str]:
         """Der freche Ton als Startargumente, siehe ``eigenleben.startargumente``."""
-        return eigenleben.startargumente(current_language(), einstellungen_modul.VERZEICHNIS)
+        return eigenleben.startargumente(
+            current_language(), einstellungen_modul.VERZEICHNIS, self._eigener_ton())
 
-    def _sitzung_starten(self, ordner: str = "", *, boese: bool = False) -> None:
+    def _sitzung_starten(self, ordner: str = "", *, frech: bool = False) -> None:
         """Oeffnet eine neue Sitzung im Terminal.
 
         :param ordner: Arbeitsverzeichnis, leer fuer das der Oberflaeche.
-        :param boese: Die Sitzung kennt die Regeln aus ``eigenleben`` ab dem Start.
+        :param frech: Die Sitzung kennt die Regeln aus ``eigenleben`` ab dem Start.
         """
         from chatterdome.tui.starter import starte_lokal
 
@@ -2428,9 +2452,9 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):
             fehler = t("notify.dir_missing", ordner=ordner)
         else:
             try:
-                if boese:
+                if frech:
                     # Die Kennung vorgeben, sonst wuesste das Menue nicht, welche
-                    # der neuen Sitzungen die boese ist.
+                    # der neuen Sitzungen die freche ist.
                     sitzung = str(uuid.uuid4())
                     argumente = ["--session-id", sitzung, *self._regelargumente()]
                 # Die Einstellungen mitgeben: dort steht, welches Terminal genommen
@@ -2447,9 +2471,8 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):
             self.notify(fehler, severity="error")
             return
         if sitzung:
-            self._eigenleben = eigenleben.umgeschaltet(self._eigenleben, sitzung, True)
-            self._merken({"eigenleben": self._eigenleben})
-        self._schreibe_log(t("log.session_started_wit" if boese else "log.session_started"),
+            self._frech_merken(sitzung, True)
+        self._schreibe_log(t("log.session_started_wit" if frech else "log.session_started"),
                            "success")
         terminal = finde(str(self._einstellungen.laden().get("terminal", "")))
         if terminal is not None and not terminal.fenster:

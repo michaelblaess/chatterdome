@@ -1,6 +1,6 @@
 """Eigenleben: ein Agent darf im Chat auch einmal schlagfertig antworten.
 
-In der Oberflaeche heisst das "Boese machen" (Michael, 30.12.2026).
+In der Oberflaeche heisst das "frech" (Michael, 30.12.2026).
 
 Ein Schalter je Sitzung, bewusst ohne Auswahl von Charakteren. Die Regeln reisen als
 Text im Auftrag mit und nicht als Skill: so wirken sie auch auf einem anderen
@@ -38,10 +38,7 @@ Rückfragen vor riskanten Schritten und wenn jemand unter Druck steht. Will jema
 Ergebnis, etwa einen Text, Code oder eine Commit-Nachricht, dann kommt genau das und sonst nichts.
 
 Unverändert bleiben Sorgfalt, Fakten und Zahlen. Der Ton gehört nur in den Chat, nicht in Code, \
-Kommentare, Commits, Dokumente, Tickets, Mails, Nachrichten an andere Agenten oder Dein Memory.
-
-Lies dafür nichts nach und ändere keine Datei. Quittiere mit einem einzigen Satz, gern schon im \
-neuen Ton.""",
+Kommentare, Commits, Dokumente, Tickets, Mails, Nachrichten an andere Agenten oder Dein Memory.""",
     "en": """\
 Cheeky tone on: From now on you may be cheeky, dry and quick-witted in your chat answers. \
 This holds for this session until someone turns it off or asks for a factual tone.
@@ -65,11 +62,17 @@ when someone is under pressure. If someone wants just a result, such as a text, 
 message, deliver exactly that, with nothing before or after it.
 
 Care, facts and numbers stay the same. The tone belongs in the chat only, not in code, comments, \
-commits, documents, tickets, mails, messages to other agents or your memory.
-
-Do not look anything up and do not change any file for this. Acknowledge with a single sentence, \
-in the new tone if you like.""",
+commits, documents, tickets, mails, messages to other agents or your memory.""",
 }
+"""Die Vorgabe. Ein eigener Text aus den Einstellungen tritt an ihre Stelle."""
+
+QUITTUNG = {
+    "de": "Lies dafür nichts nach und ändere keine Datei. Quittiere mit einem einzigen Satz, gern "
+          "schon im neuen Ton.",
+    "en": "Do not look anything up and do not change any file for this. Acknowledge with a single "
+          "sentence, in the new tone if you like.",
+}
+"""Haengt nur am Auftrag fuer eine laufende Sitzung. Beim Start gibt es nichts zu quittieren."""
 
 AUS = {
     "de": "Frecher Ton aus: Antworte ab jetzt wieder sachlich und ohne Pointen, so wie vor dem "
@@ -83,22 +86,28 @@ GEMERKT_HOECHSTENS = 200
 """So viele Sitzungen merkt sich die Oberflaeche. Beendete fallen damit irgendwann heraus."""
 
 
-def auftrag(an: bool, sprache: str) -> str:
-    """Der Text an die Sitzung, ohne Uebersetzung auf Englisch."""
-    texte = EIN if an else AUS
-    return texte.get(sprache, texte["en"])
+def regeln(sprache: str, eigene: str = "") -> str:
+    """Der eigene Text aus den Einstellungen, sonst die Vorgabe. Unbekannte Sprache: Englisch."""
+    return eigene.strip() or EIN.get(sprache, EIN["en"])
 
 
-def startregeln(sprache: str) -> str:
-    """Dieselben Regeln fuer den Systemprompt einer neuen Sitzung.
+def abweichung(text: str, sprache: str) -> str:
+    """Was in die Einstellungen gehoert: leer, solange der Text der Vorgabe entspricht.
 
-    Ohne den letzten Absatz: er verlangt eine Quittung, und beim Start gibt es
-    keinen Auftrag, den sie quittieren koennte.
+    Sonst friert das erste Speichern die heutige Vorgabe samt Sprache ein.
     """
-    return auftrag(True, sprache).rsplit("\n\n", 1)[0]
+    text = text.strip()
+    return "" if text == regeln(sprache) else text
 
 
-def startargumente(sprache: str, ordner: Path) -> list[str]:
+def auftrag(an: bool, sprache: str, eigene: str = "") -> str:
+    """Der Text an eine laufende Sitzung."""
+    if not an:
+        return AUS.get(sprache, AUS["en"])
+    return f"{regeln(sprache, eigene)}\n\n{QUITTUNG.get(sprache, QUITTUNG['en'])}"
+
+
+def startargumente(sprache: str, ordner: Path, eigene: str = "") -> list[str]:
     """Claude-Argumente, mit denen eine Sitzung die Regeln von Anfang an kennt.
 
     Als Datei, weil mehrzeiliger Text den Weg durch die .cmd-Startdatei nicht
@@ -108,7 +117,7 @@ def startargumente(sprache: str, ordner: Path) -> list[str]:
     """
     ordner.mkdir(parents=True, exist_ok=True)
     datei = ordner / f"frecher-ton.{sprache}.txt"
-    datei.write_text(startregeln(sprache) + "\n", encoding="utf-8", newline="\n")
+    datei.write_text(regeln(sprache, eigene) + "\n", encoding="utf-8", newline="\n")
     return ["--append-system-prompt-file", str(datei)]
 
 

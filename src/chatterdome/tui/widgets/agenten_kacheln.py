@@ -11,7 +11,7 @@ nur, wenn sich ihr Bild wirklich aendert - nicht bei jedem Takt.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from functools import partial
 from typing import Any, ClassVar
@@ -32,6 +32,7 @@ from chatterdome.tui.widgets import roboter
 from chatterdome.tui.widgets.agenten_anzeige import (
     AMPEL_FARBE,
     BLINK_STIL,
+    FRECH_FARBE,
     WARTE_STIL,
     _alter,
     _aufgabe,
@@ -202,7 +203,10 @@ def _zeitzeile(agent: Agent, verwaist: bool, breite: int) -> Text:
     return zeile
 
 
-def kachel_text(agent: Agent, beschriftung: str, breite: int, bild: Bild, verwaist: bool) -> Text:
+def kachel_text(
+    agent: Agent, beschriftung: str, breite: int, bild: Bild, verwaist: bool,
+    frech: bool = False,
+) -> Text:
     """Der ganze Inhalt einer Kachel, ohne den Rahmen.
 
     Fremdtext geht hier nur als Text-Objekt hinein, nie als Markup-Zeichenkette.
@@ -213,6 +217,7 @@ def kachel_text(agent: Agent, beschriftung: str, breite: int, bild: Bild, verwai
     :param breite: Zeichen je Zeile.
     :param bild: Der Stand der Animation.
     :param verwaist: Ob die Sitzung verwaist ist.
+    :param frech: Ob die Sitzung frech antworten darf.
     """
     licht = AMPEL_FARBE[agent.ampel].removeprefix("bold ")
     roboterzeilen = roboter.zeichne(
@@ -221,6 +226,7 @@ def kachel_text(agent: Agent, beschriftung: str, breite: int, bild: Bild, verwai
         licht if bild.licht_an else _DUNKLES_LICHT,
         blick=bild.blick,
         gedimmt=bild.gesicht in (Gesicht.SCHLAEFT, Gesicht.AUS),
+        frech=frech,
     )
     zeilen: list[Text] = []
     for nummer, zeile in enumerate(roboterzeilen):
@@ -257,7 +263,9 @@ class AgentenKachel(Static):
             self.klicks = ereignis.chain
             self.bei = (ereignis.screen_x, ereignis.screen_y)
 
-    def __init__(self, agent: Agent, beschriftung: str, mehrere_rechner: bool) -> None:
+    def __init__(
+        self, agent: Agent, beschriftung: str, mehrere_rechner: bool, frech: bool = False
+    ) -> None:
         super().__init__()
         self.agent = agent
         self.beschriftung = beschriftung
@@ -265,14 +273,18 @@ class AgentenKachel(Static):
         self._takt = 0
         self._post_bis = 0
         self._bild = Bild(Gesicht.WACH)
-        self.setze(agent, beschriftung, mehrere_rechner)
+        self._frech = frech
+        self.setze(agent, beschriftung, mehrere_rechner, frech)
 
-    def setze(self, agent: Agent, beschriftung: str, mehrere_rechner: bool) -> None:
+    def setze(
+        self, agent: Agent, beschriftung: str, mehrere_rechner: bool, frech: bool = False
+    ) -> None:
         """Uebernimmt neue Werte, ohne die Kachel neu aufzubauen.
 
         :param agent: Der Agent an dieser Stelle.
         :param beschriftung: Wie er angeschrieben wird.
         :param mehrere_rechner: Ob der Rechner dazugeschrieben wird.
+        :param frech: Ob die Sitzung frech antworten darf.
         """
         # Gleiche Sitzung, mehr Post: nur dann blinkt der Umschlag. Rueckt durch
         # eine neue Sortierung ein anderer Agent hierher, ist das keine neue Post.
@@ -280,6 +292,8 @@ class AgentenKachel(Static):
             self._post_bis = self._takt + POST_BLINK_TAKTE
         self.agent = agent
         self.beschriftung = beschriftung
+        self._frech = frech
+        self.border_title = t("wit.mark") if frech else ""
         self._verwaist = agent.verwaist()
         self._zustand_setzen()
         # Ein Rahmentitel wertet Markup aus, der Rechnername kommt aus dem Mesh.
@@ -312,7 +326,8 @@ class AgentenKachel(Static):
 
     def render(self) -> Text:
         breite = self.content_size.width or KACHEL_MINDESTBREITE - 2
-        return kachel_text(self.agent, self.beschriftung, breite, self._bild, self._verwaist)
+        return kachel_text(
+            self.agent, self.beschriftung, breite, self._bild, self._verwaist, self._frech)
 
     def on_click(self, ereignis: events.Click) -> None:
         ereignis.stop()
@@ -335,6 +350,8 @@ class AgentenKacheln(ScrollableContainer):
         height: {KACHEL_HOEHE};
         border: round $foreground 30%;
         border-subtitle-color: $foreground 60%;
+        border-title-color: {FRECH_FARBE};
+        border-title-style: bold;
         text-wrap: nowrap;
     }}
     AgentenKachel:hover {{
@@ -421,7 +438,7 @@ class AgentenKacheln(ScrollableContainer):
     # -- Daten ----------------------------------------------------------
 
     def zeigen(self, agenten: Sequence[Agent], beschriftung: Callable[[Agent], str],
-               cursor: int) -> None:
+               cursor: int, frech: Collection[str] = ()) -> None:
         """Bringt die Kacheln auf den neuen Stand.
 
         Bestehende Kacheln werden wiederverwendet: der Bestand kommt alle paar
@@ -433,13 +450,17 @@ class AgentenKacheln(ScrollableContainer):
         :param agenten: Die sichtbaren Agenten, in der Reihenfolge der Tabelle.
         :param beschriftung: Wie ein Agent angeschrieben wird.
         :param cursor: Index des markierten Agenten.
+        :param frech: Kennungen der Sitzungen, die frech antworten duerfen.
         """
         rechner = {a.rechner.casefold() for a in agenten}
         mehrere = len(rechner) > 1
         for kachel, agent in zip(self._kacheln, agenten, strict=False):
-            kachel.setze(agent, beschriftung(agent), mehrere)
+            kachel.setze(agent, beschriftung(agent), mehrere, agent.session_id in frech)
         ueberzaehlig = self._kacheln[len(agenten) :]
-        neu = [AgentenKachel(a, beschriftung(a), mehrere) for a in agenten[len(self._kacheln) :]]
+        neu = [
+            AgentenKachel(a, beschriftung(a), mehrere, a.session_id in frech)
+            for a in agenten[len(self._kacheln) :]
+        ]
         self._kacheln = [*self._kacheln[: len(agenten)], *neu]
         for kachel in ueberzaehlig:
             kachel.remove()

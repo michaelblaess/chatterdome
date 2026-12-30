@@ -88,13 +88,14 @@ https://github.com/user-attachments/assets/c0456572-c8f9-4da3-a7f3-c49b322cc195
   Kontext mit, zwei arbeiten gleichzeitig im selben Ordner, das Abo-Fenster ist fast verbraucht
   oder Notizen aus dem Memory liegen nur auf diesem Rechner, also weder gepusht noch in der Cloud
   noch auf einem Netzlaufwerk. Feste Regeln, keine Tokens. Ein Klick springt zur Sitzung, der Rechtsklick blendet einen Hinweis
-  aus oder schaltet die Regel ab. In Fenstern unter 30 Zeilen Höhe entfallen die Hinweise.
+  aus, schaltet die Regel ab oder zeigt alle Regeln in den Einstellungen. In Fenstern unter 30 Zeilen Höhe entfallen die Hinweise.
 - **Neue Sitzung per Rechtsklick.** Auf einem Agenten startet sie in dessen Ordner, auf freier Fläche
   im Ordner der Oberfläche. Sie öffnet sich im eingestellten Terminal.
-- **Böse machen, ein Versuch.** Der Agent darf im Chat auch einmal frech und schlagfertig antworten:
+- **Frech machen, ein Versuch.** Der Agent darf im Chat auch einmal frech und schlagfertig antworten:
   höchstens eine Pointe je Antwort, nie auf Kosten eines Menschen und nie in Code, Commits oder
-  Dokumenten. Das geht im Kontextmenü mit einer laufenden Sitzung oder gleich als "Neue böse
-  Sitzung". Eine laufende bekommt die Regeln als Auftrag, das kostet einmalig Tokens, und nach
+  Dokumenten. Das geht im Kontextmenü mit einer laufenden Sitzung oder gleich als "Neue freche
+  Sitzung". Der Roboter streckt dann die Zunge heraus, und "frech" steht am Agenten. Die Regeln
+  lassen sich in den Einstellungen anpassen. Eine laufende bekommt die Regeln als Auftrag, das kostet einmalig Tokens, und nach
   `/clear` sind sie vergessen. Eine neue kennt sie von Anfang an.
 - **Bescheid, wenn fertig.** Im Kontextmenü eines Agenten einschalten, dann meldet sich die
   Oberfläche einmal, sobald er mit der Arbeit durch ist. Das geht, solange sie offen ist.

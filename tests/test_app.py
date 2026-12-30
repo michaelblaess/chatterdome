@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 from rich.text import Text
 from textual.widgets import Button, DataTable, Input
+from textual_widgets import ContextMenuScreen
 
 from chatterdome import i18n
 from chatterdome.i18n import t
@@ -364,7 +365,7 @@ class TestBedienung:
                 await pilot.pause()
                 if type(app.screen).__name__ == "ContextMenuScreen":
                     break
-            assert type(app.screen).__name__ == "ContextMenuScreen"
+            assert isinstance(app.screen, ContextMenuScreen)
 
     async def test_schnellbefehl_fuellt_nur_das_feld(self, quelle: FakeQuelle) -> None:
         """Der Text landet im Eingabefeld - gesendet wird bewusst separat."""
