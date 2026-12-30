@@ -22,6 +22,8 @@ ZUSAMMENGESETZT = (
     "tooltip.",
     "state.",
     "quick.",
+    # Je Regel ein Satz und ein Name, siehe kern/hinweise.py.
+    "hint.",
     "settings.update_",
     "mem.health.",
     # Die drei Filterlisten des Bus-Tabs bauen ihre Beschriftungen aus den

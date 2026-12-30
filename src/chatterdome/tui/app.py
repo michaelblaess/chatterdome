@@ -50,6 +50,7 @@ from chatterdome.kern.gedaechtnis import (
     zaehle_recalls,
 )
 from chatterdome.kern.gespraech import Abschnitt, Gespraech, Recap, recap
+from chatterdome.kern.hinweise import KONTEXT, REGELN, VERWAIST, WISSEN, Hinweis, finde_hinweise
 from chatterdome.kern.lokale_quelle import LokaleQuelle
 from chatterdome.kern.modelle import (
     Agent,
@@ -63,6 +64,7 @@ from chatterdome.kern.modelle import (
     startzeit,
 )
 from chatterdome.kern.protokolle import Quelle
+from chatterdome.kern.sicherung import Ungesichert, nur_lokal
 from chatterdome.kern.statistik import Statistik, lade_statistik
 from chatterdome.kern.suche import Bilanz, Suchindex
 from chatterdome.kern.terminals import finde
@@ -80,6 +82,7 @@ from chatterdome.tui.widgets.diskussion_panel import (
     protokoll_name,
 )
 from chatterdome.tui.widgets.gedaechtnis_detail import GedaechtnisDetail
+from chatterdome.tui.widgets.hinweis_panel import HinweisPanel, HinweisZeile
 from chatterdome.tui.widgets.knopfreihe import Knopfreihe
 from chatterdome.tui.widgets.kopf_panel import KopfPanel
 from chatterdome.tui.widgets.notizen_tabelle import NotizenTabelle
@@ -100,6 +103,9 @@ MITLESEN_S = 1.5
 """So oft wird nach Neuem in der gewaehlten Sitzung gesehen."""
 
 MITLESEN_FERN_S = 8.0
+
+SICHERUNG_TAKT_S = 600.0
+"""Wie oft nachgesehen wird, ob Notizen nur auf diesem Rechner liegen."""
 """Ueber ssh seltener: jede Abfrage baut eine Verbindung auf."""
 
 SCHNELLBEFEHLE = ("status", "pause", "done", "learn")
@@ -126,6 +132,20 @@ dafuer aus war.
 STATISTIK_ALT_S = 60.0
 """Ab diesem Alter rechnet der Reiter Kennzahlen beim Oeffnen neu. Ein Durchgang
 dauert Sekunden, deshalb nicht bei jedem Wechsel."""
+
+
+def _schnelltext(schluessel: str) -> str:
+    """Der Auftragstext zu einem Schnellbefehl.
+
+    "Wissen sichern" nennt den Skill update-skill nur, wenn es ihn hier gibt. Er
+    gehoert nicht zu Claude Code, wer ihn nicht hat, kann mit dem Namen nichts
+    anfangen. Ob ihn ein anderer Rechner hat, ist von hier nicht zu sehen, deshalb
+    sagt der Text, was ohne ihn zu tun ist.
+    """
+    skill = Path.home() / ".claude" / "skills" / "update-skill" / "SKILL.md"
+    if schluessel == "learn" and skill.is_file():
+        return t("quick.learn_text_skill")
+    return t(f"quick.{schluessel}_text")
 
 
 def _bus_datei() -> Path:
@@ -237,6 +257,14 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):
         self._index_laeuft = False
         """Die Auswertung. None, solange der Tab nie geoeffnet wurde."""
 
+        self._hinweise_aus = self._abgeschaltete(werte)
+        self._hinweise_verborgen: set[tuple[str, str]] = set()
+        """Bis zum Ende dieses Laufs ausgeblendet, siehe ``Hinweis.schluessel``."""
+        self._ungesichert: list[Ungesichert] = []
+        self._hinweis_ziel: Hinweis | None = None
+        self._hinweis_agent: Agent | None = None
+        """Wen das offene Menue beim Namen nennt."""
+
         self._gemeldete_systeme: dict[str, str] = {}
         self._start = time.monotonic()
         self._laeuft = False
@@ -330,6 +358,8 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):
             self._schreibe_log(f"[!] {problem.message}")
         self._theme_melden()
         self._takte_starten()
+        self.sicherung_pruefen()
+        self.set_interval(SICHERUNG_TAKT_S, self.sicherung_pruefen)
         self.set_interval(MITLESEN_S, self._gespraech_takt)
         self._fenstertitel_setzen()
         if not self._einstellungen.laden().get("log_sichtbar", True):
@@ -532,6 +562,7 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):
         )
         self.query_one("#agenten", AgentenTabelle).uebernehmen(bestand.agenten)
         self.query_one("#status", StatusZeile).uebernehmen(bestand, verbrauch=self._verbrauch)
+        self._hinweise_zeigen()
         self._wartende_melden(alt, bestand)
         self._beobachtete_melden(alt, bestand)
 
@@ -549,6 +580,95 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):
             for grund in bestand.fehler:
                 self._schreibe_log(t("log.refresh_failed", fehler=grund), "warning")
             self._letzte_fehler = list(bestand.fehler)
+
+    # -- Hinweise -------------------------------------------------------
+
+    @staticmethod
+    def _abgeschaltete(werte: dict[str, Any]) -> set[str]:
+        roh = werte.get("hinweise_aus")
+        return {r for r in roh if r in REGELN} if isinstance(roh, list) else set()
+
+    def _hinweise_zeigen(self) -> None:
+        tabelle = self.query_one("#agenten", AgentenTabelle)
+        self.query_one("#hinweise", HinweisPanel).zeigen(
+            finde_hinweise(
+                self._bestand, ungesichert=self._ungesichert,
+                aus=self._hinweise_aus, verborgen=self._hinweise_verborgen),
+            tabelle.beschriftung,
+        )
+
+    @work(thread=True, exclusive=True, group="sicherung")
+    def sicherung_pruefen(self) -> None:
+        """Sieht nach, welche Notizen es nur auf diesem Rechner gibt.
+
+        Im Thread, weil je Ordner in einem Repo ein git startet. Selten, weil sich
+        daran kaum etwas aendert.
+        """
+        if umgebung.demo() or WISSEN in self._hinweise_aus:
+            return
+        orte = [(o.name, o.pfad) for o in gedaechtnis_orte()]
+        eigen = self._gedaechtnis_eigen()
+        if eigen and Path(eigen) not in [pfad for _, pfad in orte]:
+            orte.insert(0, (Path(eigen).name, Path(eigen)))
+        self.call_from_thread(self._sicherung_uebernehmen, nur_lokal(orte))
+
+    def _sicherung_uebernehmen(self, ungesichert: list[Ungesichert]) -> None:
+        self._ungesichert = ungesichert
+        self._hinweise_zeigen()
+
+    def on_hinweis_zeile_angeklickt(self, ereignis: HinweisZeile.Angeklickt) -> None:
+        """Zur Sitzung springen, bei jedem weiteren Klick zur naechsten."""
+        if ereignis.hinweis.ordner:
+            # Der Reiter zeigt den groessten betroffenen Ordner.
+            self._gedaechtnis_ort = ereignis.hinweis.ordner[0].pfad
+            self._notiz = None
+            self.action_show_memory()
+            return
+        agenten = ereignis.hinweis.agenten
+        if not agenten:
+            return
+        jetzt = kennung(self._gewaehlt) if self._gewaehlt is not None else ""
+        kennungen = [kennung(a) for a in agenten]
+        stelle = kennungen.index(jetzt) + 1 if jetzt in kennungen else 0
+        self._waehle(agenten[stelle % len(agenten)])
+
+    def on_hinweis_zeile_menue_gewuenscht(self, ereignis: HinweisZeile.MenueGewuenscht) -> None:
+        from textual_widgets import ContextMenuItem, ContextMenuScreen
+
+        self._hinweis_ziel = ereignis.hinweis
+        self._hinweis_agent = None
+        if ereignis.hinweis.regel in (VERWAIST, KONTEXT):
+            # Wer aus der Reihe schon gewaehlt ist, bleibt es.
+            jetzt = kennung(self._gewaehlt) if self._gewaehlt is not None else ""
+            agenten = ereignis.hinweis.agenten
+            self._hinweis_agent = next((a for a in agenten if kennung(a) == jetzt), agenten[0])
+        agent = self._hinweis_agent
+        name = self.query_one("#agenten", AgentenTabelle).beschriftung(agent) if agent else ""
+        self.push_screen(
+            ContextMenuScreen([
+                *([ContextMenuItem("sichern", t("hint.menu_learn", name=name)),
+                   ContextMenuItem.separator()] if agent else []),
+                ContextMenuItem("ausblenden", t("hint.menu_hide")),
+                ContextMenuItem("abschalten", t("hint.menu_off")),
+            ], at=ereignis.bei),
+            callback=self._hinweis_menue_gewaehlt,
+        )
+
+    def _hinweis_menue_gewaehlt(self, auswahl: str | None) -> None:
+        hinweis = self._hinweis_ziel
+        if auswahl is None or hinweis is None:
+            return
+        if auswahl == "sichern":
+            if self._hinweis_agent is not None and self._waehle(self._hinweis_agent):
+                self._schnellbefehl("learn")
+            return
+        if auswahl == "ausblenden":
+            self._hinweise_verborgen |= hinweis.schluessel
+        elif auswahl == "abschalten":
+            self._hinweise_aus.add(hinweis.regel)
+            self._merken({"hinweise_aus": sorted(self._hinweise_aus)})
+            self.notify(t("hint.off", regel=t(f"hint.rule_{hinweis.regel}")))
+        self._hinweise_zeigen()
 
     # -- Wartende und Beobachtete ---------------------------------------
 
@@ -1111,11 +1231,11 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):
             self.notify(t("notify.select_agent"), severity="warning")
             return
         entwurf = eingabe.value.strip()
-        if entwurf and entwurf not in {t(f"quick.{s}_text") for s in SCHNELLBEFEHLE}:
+        if entwurf and entwurf not in {_schnelltext(s) for s in SCHNELLBEFEHLE}:
             self.notify(t("notify.draft_kept"), severity="warning")
             self.set_focus(eingabe)
             return
-        eingabe.value = t(f"quick.{schluessel}_text")
+        eingabe.value = _schnelltext(schluessel)
         self.set_focus(eingabe)
 
     # -- Tabelle: Doppelklick und Kontextmenue --------------------------
@@ -2122,6 +2242,8 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):
             # erst ab dem naechsten Start, und das soll man erfahren.
             self.notify(t("notify.keymap_restart"))
         self._nur_lokal = bool(werte.get("nur_lokal", self._nur_lokal))
+        self._hinweise_aus = self._abgeschaltete(gespeichert)
+        self.sicherung_pruefen()
         takt = max(2, int(gespeichert.get("aktualisierung_sekunden", self._takt)))
         if takt != self._takt:
             self._takt = takt

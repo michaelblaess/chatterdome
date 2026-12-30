@@ -93,6 +93,8 @@ VORGABEN: dict[str, Any] = {
     "keymap_custom": {},
     # Wie der Reiter Agenten sie zeigt: "tabelle" oder "kacheln".
     "agenten_ansicht": "tabelle",
+    # Abgeschaltete Regeln der Hinweise, siehe kern/hinweise.py.
+    "hinweise_aus": [],
 }
 
 

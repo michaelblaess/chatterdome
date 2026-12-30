@@ -30,6 +30,7 @@ from chatterdome.tui.widgets.agenten_anzeige import (
     _wartetext,
 )
 from chatterdome.tui.widgets.agenten_kacheln import AgentenKacheln
+from chatterdome.tui.widgets.hinweis_panel import HinweisPanel
 from chatterdome.tui.widgets.scrollstand import scrollstand_halten
 
 ORDNER_BREITE = 28
@@ -284,6 +285,7 @@ class AgentenTabelle(Vertical):
         )
         yield AgentenDaten(id="agenten-daten", cursor_type="row", zebra_stripes=True)
         yield AgentenKacheln(id="agenten-kacheln")
+        yield HinweisPanel(id="hinweise")
 
     def on_mount(self) -> None:
         self._ansicht_anwenden()
@@ -329,6 +331,7 @@ class AgentenTabelle(Vertical):
 
     def _ansicht_anwenden(self) -> None:
         zeige_kacheln = self._ansicht == ANSICHT_KACHELN
+        self.set_class(zeige_kacheln, "-kacheln")
         self.query_one("#agenten-daten", AgentenDaten).display = not zeige_kacheln
         kacheln = self.query_one("#agenten-kacheln", AgentenKacheln)
         kacheln.display = zeige_kacheln

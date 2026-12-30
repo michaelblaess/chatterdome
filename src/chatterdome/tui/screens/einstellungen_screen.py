@@ -16,6 +16,7 @@ from textual_widgets.keymap import KeymapStyle
 
 from chatterdome.i18n import t
 from chatterdome.kern import absturz, einstellungen, umgebung
+from chatterdome.kern.hinweise import REGELN
 from chatterdome.kern.terminals import AUTOMATISCH, auswahl
 
 VERFAHREN = ("claude", "npm", "winget", "choco", "brew")
@@ -254,6 +255,14 @@ class EinstellungenScreen(BaseSettingsScreen):
             )
             yield Static(t("settings.terminal_prepare_hint"), classes="hint")
 
+        with TabPane(t("hint.title"), id="tab-hinweise"), VerticalScroll():
+            yield Static(t("hint.settings_intro"), classes="hint")
+            roh = self._settings.get("hinweise_aus")
+            aus = roh if isinstance(roh, list) else []
+            for regel in REGELN:
+                yield Checkbox(
+                    t(f"hint.rule_{regel}"), value=regel not in aus, id=f"set-hinweis-{regel}")
+
         with TabPane(t("settings.tab_update"), id="tab-update"), VerticalScroll():
             with Horizontal(classes="settings-row"):
                 yield Label(t("settings.update_method"))
@@ -294,6 +303,8 @@ class EinstellungenScreen(BaseSettingsScreen):
 
     def collect_app_settings(self, settings: dict[str, Any]) -> None:
         settings["nur_lokal"] = self.query_one("#set-nur-lokal", Checkbox).value
+        settings["hinweise_aus"] = [
+            r for r in REGELN if not self.query_one(f"#set-hinweis-{r}", Checkbox).value]
         stil = self.query_one("#set-keymap-style", Select).value
         settings["keymap_style"] = stil if isinstance(stil, str) else ""
         settings["keymap_vim"] = self.query_one("#set-keymap-vim", Checkbox).value

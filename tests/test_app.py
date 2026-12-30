@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import time as zeit_modul
 from datetime import datetime, timedelta
+from pathlib import Path
 
 import pytest
 from rich.text import Text
@@ -390,14 +391,25 @@ class TestBedienung:
             text = t(f"quick.{schluessel}_text")
             assert "/" not in text, f"{schluessel}: {text}"
 
-    async def test_wissen_sichern_nennt_den_skill(self, quelle: FakeQuelle) -> None:
+    @pytest.mark.parametrize("vorhanden", [True, False])
+    async def test_wissen_sichern_nennt_den_skill_nur_wenn_es_ihn_gibt(
+        self, quelle: FakeQuelle, vorhanden: bool, tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        if vorhanden:
+            skill = tmp_path / ".claude" / "skills" / "update-skill" / "SKILL.md"
+            skill.parent.mkdir(parents=True)
+            skill.write_text("x", encoding="utf-8")
+        monkeypatch.setattr(Path, "home", lambda: tmp_path)
         app = ChatterdomeApp(quelle=quelle)
         app._frage_disclaimer = lambda: None  # type: ignore[method-assign]
         async with app.run_test(size=(160, 50)) as pilot:
             await _gefuellt(app, pilot)
             await pilot.click("#quick-learn")
             await pilot.pause()
-            assert "update-skill" in app.query_one("#eingabe", Input).value
+            text = app.query_one("#eingabe", Input).value
+            assert ("update-skill" in text) is vorhanden
+            assert "Memory" in text
             assert quelle.gesendet == [], "der Knopf fuellt nur das Feld"
 
     @pytest.mark.parametrize("sprache", ["de", "en"])
