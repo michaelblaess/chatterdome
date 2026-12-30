@@ -134,7 +134,7 @@ _NEBENSACHE = {"hinweis", "rueckblick", "schnitt"}
 def schlicht(text: str) -> str:
     """Nimmt einem Markdown-Text die Auszeichnung und die Umbrueche."""
     text = re.sub(r"```.*?(```|\Z)", " ", text, flags=re.DOTALL)
-    text = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", text)
+    text = re.sub(r"\[([^\[\]]+)\]\([^)]{0,2000}\)", r"\1", text)
     text = re.sub(r"^\s*(#{1,6}|[-*+]|\d+\.|>)\s+", "", text, flags=re.MULTILINE)
     text = re.sub(r"\*\*|__|`", "", text)
     return " ".join(text.split())

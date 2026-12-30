@@ -295,3 +295,24 @@ class TestInDerApp:
             await pilot.click("#recap")
             await _bis(pilot, lambda: recap_panel.has_class("-zu"))
             assert app._einstellungen.laden()["recap_offen"] is False
+
+
+@pytest.mark.parametrize("stueck", ["[", "[a]("])
+def test_viele_klammern_halten_die_oberflaeche_nicht_auf(stueck: str) -> None:
+    """Vor dem 30.12.2026 wuchs die Zeit quadratisch: 1,5 s bei dieser Eingabe."""
+    kurz, lang = stueck * (2_500 // len(stueck)), stueck * (20_000 // len(stueck))
+
+    def dauer(text: str) -> float:
+        def einmal() -> float:
+            beginn = time.perf_counter()
+            assert schlicht(text) == text
+            return time.perf_counter() - beginn
+
+        return min(einmal() for _ in range(3))
+
+    # Achtmal so viel Text: linear waere Faktor 8, quadratisch 64.
+    assert dauer(lang) < 30 * max(dauer(kurz), 0.0001)
+
+
+def test_ein_link_verliert_nur_die_adresse() -> None:
+    assert schlicht("siehe [die Doku](https://example.com) dort") == "siehe die Doku dort"
