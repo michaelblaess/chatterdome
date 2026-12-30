@@ -11,15 +11,16 @@ import time as zeit_modul
 from datetime import datetime, timedelta
 
 import pytest
+from rich.text import Text
 from textual.widgets import Button, DataTable, Input
 
 from chatterdome.i18n import t
-from chatterdome.kern.modelle import Agent, Auftrag, Bestand, Ereignis, Namenspool
+from chatterdome.kern.modelle import Agent, Auftrag, Bestand, Busbestand, Ereignis, Namenspool
 from chatterdome.kern.protokolle import Quelle
 from chatterdome.tui import starter as starter_modul
 from chatterdome.tui.app import ABSENDER, ChatterdomeApp
 from chatterdome.tui.screens.rundruf_screen import RundrufErgebnis, RundrufScreen
-from chatterdome.tui.widgets.agenten_tabelle import AgentenTabelle
+from chatterdome.tui.widgets.agenten_tabelle import AgentenDaten, AgentenTabelle
 from chatterdome.tui.widgets.verlauf_panel import VerlaufPanel
 
 
@@ -96,6 +97,14 @@ class FakeQuelle:
             )
         ]
 
+    def verlauf_mit_fehler(
+        self, name: str, *, session_id: str = "", seit: str = ""
+    ) -> tuple[list[Auftrag], str]:
+        return self.verlauf(name, session_id=session_id, seit=seit), ""
+
+    def bestandsverlauf(self, grenze: int = 0) -> Busbestand:
+        return Busbestand(rechner="TESTHOST", zeit="")
+
     def senden(
         self,
         an: str,
@@ -158,7 +167,7 @@ class TestOberflaeche:
             spalten = list(tabelle.columns)
             vorher = [str(s.label) for s in tabelle.columns.values()]
             widget.on_data_table_header_selected(
-                DataTable.HeaderSelected(tabelle, spalten[1], 1, "x")
+                DataTable.HeaderSelected(tabelle, spalten[1], 1, Text("x"))
             )
             await pilot.pause()
             nachher = [str(s.label) for s in tabelle.columns.values()]
@@ -322,7 +331,7 @@ class TestBedienung:
         app._frage_disclaimer = lambda: None  # type: ignore[method-assign]
         async with app.run_test(size=(160, 50)) as pilot:
             tabelle = await _gefuellt(app, pilot)
-            tabelle.post_message(tabelle.DoppelKlick(tabelle, 0))
+            tabelle.post_message(AgentenDaten.DoppelKlick(app.query_one(AgentenDaten), 0))
             for _ in range(30):
                 await pilot.pause()
                 if type(app.screen).__name__ == "DetailScreen":
@@ -337,7 +346,7 @@ class TestBedienung:
         app._frage_disclaimer = lambda: None  # type: ignore[method-assign]
         async with app.run_test(size=(160, 50)) as pilot:
             tabelle = await _gefuellt(app, pilot)
-            tabelle.post_message(tabelle.RechtsKlick(tabelle, 0, (10, 10)))
+            tabelle.post_message(AgentenDaten.RechtsKlick(app.query_one(AgentenDaten), 0, (10, 10)))
             for _ in range(30):
                 await pilot.pause()
                 if type(app.screen).__name__ == "ContextMenuScreen":
@@ -476,7 +485,7 @@ class TestAufgabenspalte:
             assert tabelle.tooltip is None
 
     def test_langer_auftrag_wird_gekuerzt(self) -> None:
-        from chatterdome.tui.widgets.agenten_tabelle import _aufgabe
+        from chatterdome.tui.widgets.agenten_anzeige import _aufgabe
 
         lang = "Bitte alle Tests laufen lassen und danach den Release bauen"
         gekuerzt = _aufgabe(lang, breite=40)
@@ -491,7 +500,7 @@ class TestAufgabenspalte:
         Sonst waere jede Erwartung hier eine Zeitbombe - richtig, bis die
         Minute umspringt.
         """
-        from chatterdome.tui.widgets.agenten_tabelle import _alter
+        from chatterdome.tui.widgets.agenten_anzeige import _alter
 
         jetzt = datetime(2026, 8, 4, 13, 0).astimezone()
 
@@ -887,7 +896,7 @@ class TestVerlaufNachSendenUndRundruf:
             await _gefuellt(app, pilot)
             gerufen: list[object] = []
             monkeypatch.setattr(app, "verlauf_laden", gerufen.append)
-            app._senden_fertig("Klara", "")
+            app._senden_fertig(Agent(name="Klara", status="idle", rechner="TESTHOST"), "x", "")
             assert gerufen, "nach dem Senden wurde der Verlauf nicht nachgeladen"
             assert isinstance(gerufen[-1], Agent), f"Name statt Agent: {gerufen[-1]!r}"
 
@@ -900,7 +909,7 @@ class TestVerlaufNachSendenUndRundruf:
             await _gefuellt(app, pilot)
             gerufen: list[object] = []
             monkeypatch.setattr(app, "verlauf_laden", gerufen.append)
-            app._rundruf_fertig(1, [])
+            app._rundruf_fertig("x", 1, [])
             assert gerufen, "nach dem Rundruf wurde der Verlauf nicht nachgeladen"
             assert isinstance(gerufen[-1], Agent), f"Name statt Agent: {gerufen[-1]!r}"
 
@@ -1011,7 +1020,7 @@ class TestFenstertitel:
     """Der Titel des Terminal-Tabs wird im Takt neu gesetzt, nicht nur vor dem Start."""
 
     def _app(self, titel: str) -> tuple[ChatterdomeApp, list[str]]:
-        app = ChatterdomeApp(quelle=FakeQuelle(), fenstertitel=titel)  # type: ignore[arg-type]
+        app = ChatterdomeApp(quelle=FakeQuelle(), fenstertitel=titel)
         geschrieben: list[str] = []
 
         class Treiber:

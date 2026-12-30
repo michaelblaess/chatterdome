@@ -4,16 +4,18 @@ from __future__ import annotations
 
 import sqlite3
 import sys
+import time
 from collections import Counter
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from textual.content import Content
 from textual_widgets import InfoHeader, InfoItem
 
 from chatterdome.i18n import format_datetime, t
 from chatterdome.kern import umgebung
-from chatterdome.kern.modelle import Bestand
+from chatterdome.kern.modelle import Bestand, Limits
 from chatterdome.kern.umgebung import rechnername
 
 
@@ -108,6 +110,24 @@ class KopfPanel(InfoHeader):  # type: ignore[misc]
         self.set_value("system", bestand.system or "-")
         self.set_value("claude", _claude_version(bestand))
         self._anmeldung_setzen(bestand.anmeldung)
+        self._rahmen_setzen(bestand)
+
+    def _rahmen_setzen(self, bestand: Bestand) -> None:
+        """Wartende und Abo-Grenzen stehen im Rahmen.
+
+        Beides gibt es nur manchmal. Als Feld im Raster stuende dort sonst
+        meistens ein Strich, und eine fuenfte Zeile ginge der Tabelle verloren.
+        """
+        teile: list[Content] = []
+        wartende = len(bestand.wartende)
+        if wartende:
+            teile.append(Content.styled(
+                f" {t('head.waiting', n=wartende)} ", "bold #1e1e1e on #f1c40f"))
+        grenzen = _gueltige_grenzen(bestand.limits, time.time())
+        for name, prozent, _bis in grenzen:
+            teile.append(Content.styled(f"{name} {prozent:.0f} %", _grenzstil(prozent)))
+        self.border_title = Content("  ·  ").join(teile) if teile else ""
+        self.tooltip = _grenzhinweis(grenzen, bestand.limits) if grenzen else None
 
     def _anmeldung_setzen(self, iso: str) -> None:
         """Traegt ein, wann eine neue Anmeldung faellig wird.
@@ -135,6 +155,47 @@ class KopfPanel(InfoHeader):  # type: ignore[misc]
         """Traegt den Namenspool ein - kommt aus einer eigenen Abfrage."""
         self.set_value("pool", pool or "-")
         self.set_value("free", str(frei))
+
+
+def _gueltige_grenzen(limits: Limits | None, jetzt: float) -> list[tuple[str, float, int]]:
+    """(Name, Prozent, Ende) je Fenster, das noch laeuft.
+
+    Ist das Ende vorbei, sagt der Wert nichts mehr: das neue Fenster beginnt bei
+    null, und gemeldet wird es erst mit der naechsten Antwort. Dann steht nichts
+    da statt einer alten Zahl.
+    """
+    if limits is None:
+        return []
+    fenster = (
+        (t("limits.five_hours"), limits.fuenf_stunden, limits.fuenf_stunden_bis),
+        (t("limits.seven_days"), limits.sieben_tage, limits.sieben_tage_bis),
+    )
+    return [
+        (name, prozent, bis)
+        for name, prozent, bis in fenster
+        if prozent is not None and not 0 < bis <= jetzt
+    ]
+
+
+def _grenzstil(prozent: float) -> str:
+    if prozent >= 95:
+        return "bold #e74c3c"
+    return "bold #f1c40f" if prozent >= 80 else ""
+
+
+def _grenzhinweis(grenzen: list[tuple[str, float, int]], limits: Limits | None) -> Content:
+    """Wann die Fenster enden und von wann die Zahlen sind, beides in Ortszeit."""
+    zeilen = [t("limits.title")]
+    for name, prozent, bis in grenzen:
+        zeile = f"{name}: {prozent:.0f} %"
+        if bis > 0:
+            # astimezone() ohne Angabe ist die Zeitzone des Rechners.
+            ende = datetime.fromtimestamp(bis).astimezone()
+            zeile = f"{zeile}, {t('limits.resets', zeit=format_datetime(ende.isoformat()))}"
+        zeilen.append(zeile)
+    if limits is not None and limits.stand:
+        zeilen.append(t("limits.as_of", zeit=format_datetime(limits.stand)))
+    return Content("\n".join(zeilen))
 
 
 def _claude_version(bestand: Bestand) -> str:

@@ -13,26 +13,13 @@ import json
 from pathlib import Path
 
 import pytest
-from textual.widgets import DataTable, Static
+from stille_quelle import StilleQuelle  # pytest legt tests/ in den Suchpfad
+from textual.widgets import DataTable, Static, TabbedContent
 
 from chatterdome.kern.gedaechtnis import Recallbericht, lade_gedaechtnis
-from chatterdome.kern.modelle import Bestand, Namenspool
 from chatterdome.tui import app as app_modul
 from chatterdome.tui.app import ChatterdomeApp
 from chatterdome.tui.widgets.notizen_tabelle import NotizenTabelle, zustand
-
-
-class StilleQuelle:
-    """Keine Unterprozesse - hier geht es nur um den Gedaechtnis-Tab."""
-
-    def bestand(self, *, mesh: bool = False, tokens: bool = False) -> Bestand:
-        return Bestand(rechner="TESTHOST", zeit="")
-
-    def namen(self) -> Namenspool:
-        return Namenspool()
-
-    def verlauf(self, name: str, *, session_id: str = "", seit: str = "") -> list[object]:
-        return []
 
 
 def _notiz(ordner: Path, name: str, typ: str = "project", rumpf: str = "Text.") -> None:
@@ -87,7 +74,7 @@ class TestTab:
                 if app._gedaechtnis is not None:
                     break
 
-            assert app.query_one("#bereiche").active == "tab-gedaechtnis"
+            assert app.query_one("#bereiche", TabbedContent).active == "tab-gedaechtnis"
             assert app._gedaechtnis is not None
             assert app._gedaechtnis.anzahl == 3
 

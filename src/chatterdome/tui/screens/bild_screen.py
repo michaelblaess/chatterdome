@@ -68,7 +68,8 @@ class BildScreen(ModalScreen[str | None]):
         groesse = _groesse(datei.stat().st_size) if datei.exists() else "-"
         with Vertical():
             yield Static(
-                t("shot.title", rechner=self._rechner, groesse=groesse), id="bild-titel"
+                t("shot.title", rechner=self._rechner, groesse=groesse), id="bild-titel",
+                markup=False,
             )
             yield TerminalImage(self._pfad, id="bild-anzeige")
             with Horizontal(id="bild-knoepfe"):

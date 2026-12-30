@@ -15,12 +15,13 @@ from typing import Any
 
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.content import Content
 from textual.widgets import Static
 from textual_plotext import PlotextPlot
 
 from chatterdome.i18n import format_number, t
 from chatterdome.kern.statistik import LANGE_SITZUNG_STUNDEN, Statistik
-from chatterdome.tui.schutz import klartext
+from chatterdome.tui.schutz import Vorlage
 from chatterdome.tui.widgets.balken import balken
 
 # Farben der Verbrauchsarten. plotext nimmt Namen aus seiner eigenen Palette,
@@ -114,7 +115,7 @@ class StatistikDashboard(VerticalScroll):
             else ""
         )
         return (
-            f"[b]{klartext(zeitraum)}[/]"
+            f"[b]{zeitraum}[/]"
             f"  ·  {t('stats.head.requests', n=format_number(s.anfragen_gesamt, 0))}{subagenten}"
             f"  ·  {t('stats.head.tokens', n=format_number(s.tokens_gesamt / 1e6, 1))}"
             f"  ·  [#f1c40f]{t('stats.head.cache', p=format_number(s.cache_anteil * 100, 1))}[/]"
@@ -192,7 +193,7 @@ class StatistikDashboard(VerticalScroll):
             )
         plot.refresh()
 
-    def _ordner(self, s: Statistik) -> str:
+    def _ordner(self, s: Statistik) -> Content:
         """Eine Zeile je Ordner, mit Textbalken statt Diagramm.
 
         Zwei Gruende gegen plotext an dieser Stelle. Erstens verteilt es sechs
@@ -209,7 +210,8 @@ class StatistikDashboard(VerticalScroll):
         ein Fehler.
         """
         if not s.ordner:
-            return f"[dim]{t('stats.no_data')}[/]"
+            return Content.from_markup(f"[dim]{t('stats.no_data')}[/]")
+        vorlage = Vorlage()
         eintraege = s.ordner[:6]
         groesster = max(o.echt for o in eintraege) or 1
         breite = max(len(o.ordner) for o in eintraege)
@@ -217,11 +219,11 @@ class StatistikDashboard(VerticalScroll):
         for o in eintraege:
             zahl = format_number(o.echt / 1e6, 1)
             zeilen.append(
-                f"  {klartext(o.ordner):<{breite}}  "
+                f"  {vorlage.fremd(f'{o.ordner:<{breite}}')}  "
                 f"[#2ecc71]{balken(o.echt / groesster, 26)}[/]"
                 f"  {zahl:>8} M"
             )
-        return "\n".join(zeilen)
+        return vorlage.inhalt("\n".join(zeilen))
 
     def _bus(self, s: Statistik) -> None:
         plot = self.query_one("#stats-bus", PlotextPlot)
@@ -282,4 +284,4 @@ class StatistikDashboard(VerticalScroll):
             teile.append(t("stats.foot.leadtime", h=format_number(s.durchlauf_median_h, 1)))
         if s.annahme_median_h is not None:
             teile.append(t("stats.foot.accept", h=format_number(s.annahme_median_h, 1)))
-        return f"[dim]{klartext('  ·  '.join(teile))}[/]\n[dim]{t('stats.foot.caveat')}[/]"
+        return f"[dim]{'  ·  '.join(teile)}[/]\n[dim]{t('stats.foot.caveat')}[/]"

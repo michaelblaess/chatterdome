@@ -14,6 +14,7 @@ import pytest
 
 from chatterdome.kern.gedaechtnis import (
     Recallbericht,
+    gedaechtnis_orte,
     lade_gedaechtnis,
     normalisiere,
     schaetze_tokens,
@@ -325,7 +326,7 @@ class TestRecalls:
         assert bericht.treffer == {"feedback_alt_neu": 1}
 
     def test_ausschnitt_ohne_frontmatter_wird_ausgewiesen(self, tmp_path: Path) -> None:
-        satz = {
+        satz: dict[str, object] = {
             "type": "user",
             "message": {
                 "content": (
@@ -390,3 +391,38 @@ class TestRecalls:
         assert (a.recalls, a.letzter_recall_tage) == (4, 2)
         assert (b.recalls, b.letzter_recall_tage) == (0, None)
         assert bestand.recall_bericht is bericht
+
+
+class TestRecallZeilentypen:
+    def test_wiederholter_abruf_im_anfrageblock_zaehlt_nicht(self, tmp_path: Path) -> None:
+        _transkript(tmp_path, "s", [_abruf("project_a"),
+                                    {**_abruf("project_a"), "type": "api-request-blob"}])
+        assert zaehle_recalls(tmp_path, {"project_a"}).bloecke == 1
+
+    def test_gelesener_quelltext_zaehlt_nicht(self, tmp_path: Path) -> None:
+        text = 'RECALL_MARKER = "<system-reminder>This memory is"\n'
+        _transkript(tmp_path, "s", [{"type": "user", "message": {"content": text}},
+                                    _abruf("project_a", tage=1)])
+        assert zaehle_recalls(tmp_path, {"project_a"}).bloecke == 1
+
+
+class TestOrte:
+    def test_eingestellter_ort_zuerst_dann_nachbarn_und_projekte(self, tmp_path: Path) -> None:
+        eigener = tmp_path / "dropbox" / "wissen"
+        for ordner in (eigener, tmp_path / "memory-kunde", tmp_path / "projects/repo/memory",
+                       tmp_path / "projects/leer/memory"):
+            ordner.mkdir(parents=True)
+        (tmp_path / "projects/repo/memory/MEMORY.md").write_text("# x\n", encoding="utf-8")
+        (tmp_path / "settings.json").write_text(
+            json.dumps({"autoMemoryDirectory": str(eigener)}), encoding="utf-8")
+        orte = gedaechtnis_orte(claude=tmp_path)
+        assert [o.name for o in orte] == ["wissen", "memory-kunde", "repo"]
+        assert orte[0].pfad == eigener
+
+    def test_ohne_einstellung_der_uebliche_ort_und_keine_dopplung(self, tmp_path: Path) -> None:
+        (tmp_path / "settings.json").write_text("{kaputt", encoding="utf-8")
+        assert [o.pfad for o in gedaechtnis_orte(claude=tmp_path)] == [tmp_path / "memory"]
+        (tmp_path / "memory-x").mkdir()
+        (tmp_path / "settings.json").write_text(
+            json.dumps({"autoMemoryDirectory": str(tmp_path / "memory-x")}), encoding="utf-8")
+        assert len(gedaechtnis_orte(claude=tmp_path)) == 1

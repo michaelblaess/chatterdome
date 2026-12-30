@@ -27,7 +27,7 @@ from textual.app import App, ComposeResult
 
 import chatterdome.tui as tui_paket
 from chatterdome.kern.modelle import Auftrag, Ereignis
-from chatterdome.tui.widgets.verlauf_panel import VerlaufPanel
+from chatterdome.tui.widgets.verlauf_panel import Blase, VerlaufPanel
 
 TCSS = Path(tui_paket.__file__).parent / "app.tcss"
 
@@ -169,7 +169,7 @@ class TestAnsichtLeeren:
                 if [k for k in panel.children if "blase" in k.classes]:
                     break
 
-            texte = [k.klartext for k in panel.children if "blase" in k.classes]
+            texte = [k.klartext for k in panel.query(Blase)]
             assert len(texte) == 1, f"nur der neue Auftrag gehoert hierher: {texte}"
             assert "Platte" in texte[0]
 

@@ -8,7 +8,11 @@ heil ueberstehen.
 
 from __future__ import annotations
 
+import subprocess
 import sys
+from pathlib import Path
+
+import pytest
 
 from chatterdome.kern.terminals import (
     AUTOMATISCH,
@@ -77,8 +81,9 @@ class TestStartdatei:
     def test_wechselt_zuerst_ins_verzeichnis(self, tmp_path: object) -> None:
         pfad = startdatei([], str(tmp_path), ["chatterdome", "start"])
         zeilen = [z for z in pfad.read_text(encoding="utf-8").splitlines() if z.strip()]
-        # Zeile 0 ist die Kopfzeile (@echo off bzw. die Shebang-Zeile).
-        assert str(tmp_path) in zeilen[1]
+        wechsel = next(i for i, z in enumerate(zeilen) if str(tmp_path) in z)
+        assert wechsel < next(i for i, z in enumerate(zeilen) if "chatterdome" in z
+                              and str(tmp_path) not in z)
 
     def test_argument_mit_leerzeichen_wird_gequotet(self, tmp_path: object) -> None:
         pfad = startdatei([], str(tmp_path), ["C:/Program Files/claude.exe", "--resume", "id-1"])
@@ -144,3 +149,24 @@ class TestEindeutigeStartdatei:
         assert len({p for p in pfade}) == 3
         for pfad, name in zip(pfade, ("A", "B", "C"), strict=True):
             assert pfad.read_text(encoding="utf-8").rstrip().endswith(f"start {name}")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Batch-Datei")
+class TestBatchOrdner:
+    def _lauf(self, ordner: Path) -> subprocess.CompletedProcess[bytes]:
+        datei = startdatei([], str(ordner), ["echo", "gelaufen"])
+        # 850 ist die Codepage einer deutschen Konsole.
+        return subprocess.run(["cmd", "/c", f"chcp 850 >nul & {datei}"], capture_output=True,
+                              stdin=subprocess.DEVNULL, timeout=30, check=False)
+
+    def test_ordner_mit_umlaut_wird_gefunden(self, tmp_path: Path) -> None:
+        ordner = tmp_path / "Büro Ö"
+        ordner.mkdir()
+        lauf = self._lauf(ordner)
+        # Ein gescheitertes cd meldet sich nur auf stderr, das echo liefe trotzdem.
+        assert (b"gelaufen" in lauf.stdout, lauf.stderr) == (True, b"")
+
+    def test_fehlt_der_ordner_startet_nichts(self, tmp_path: Path) -> None:
+        lauf = self._lauf(tmp_path / "weg")
+        assert b"gelaufen" not in lauf.stdout
+        assert lauf.returncode != 0

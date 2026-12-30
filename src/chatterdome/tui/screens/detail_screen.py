@@ -15,6 +15,7 @@ from textual.widgets import Button, Static
 
 from chatterdome.i18n import format_datetime, t
 from chatterdome.kern.modelle import Agent, Ampel
+from chatterdome.tui.widgets.agenten_anzeige import _wartetext
 
 # Dieselben festen Farben wie in der Tabelle - siehe dort.
 AMPEL_TEXT = {
@@ -94,7 +95,7 @@ class DetailScreen(ModalScreen[str | None]):
         titel.append(f"{zeichen} ", style=stil)
         titel.append(a.name, style="bold")
         titel.append(f"  {a.rechner}", style="dim")
-        titel.append(f"   {t(schluessel)}", style=stil)
+        titel.append(f"   {_wartetext(a) or t(schluessel)}", style=stil)
 
         with Vertical():
             yield Static(titel, id="detail-titel")

@@ -7,7 +7,10 @@ import threading
 import pytest
 
 from chatterdome.kern.debatte import (
+    MAX_AUFTRAG_BYTES,
     STIMMUNGEN,
+    Beitrag,
+    BusKanal,
     Diskussion,
     Teilnehmer,
     Verbrauch,
@@ -22,6 +25,8 @@ from chatterdome.kern.debatte import (
     zusammenfassen,
     zusammenfassung_auftrag,
 )
+from chatterdome.kern.lokale_quelle import LokaleQuelle
+from chatterdome.kern.modelle import Auftrag, Ereignis
 
 
 class Uhr:
@@ -58,6 +63,12 @@ class Attrappe:
         # Antwort erst nach einer Weile kommt.
         self.gelesen[kennung] = self.gelesen.get(kennung, 0) + 1
         if self.gelesen[kennung] < 2 or art == "schweigt":
+            return None, ""
+        if art == "scheitert":
+            return 500, "kaputt"
+        if art == "erst_409" and self.gelesen[kennung] < 4:
+            return 409, "gleich"
+        if art == "spaet" and self.gelesen[kennung] < 6:
             return None, ""
         if art == "lehnt_ab":
             return 409, "stecke in etwas anderem"
@@ -159,11 +170,22 @@ class TestFehlerfaelle:
         assert "keine Antwort nach 10 s" in tamino[0].text
 
     def test_fehlercode_steht_im_protokoll(self) -> None:
-        kanal = Attrappe({"Kerstin": "lehnt_ab"})
+        kanal = Attrappe({"Kerstin": "scheitert"})
         d = _lauf(_diskussion(runden=1), kanal)
         kerstin = next(b for b in d.beitraege if b.name == "Kerstin")
         assert kerstin.art == "fehler"
-        assert "409" in kerstin.text
+        assert "500" in kerstin.text
+
+    def test_409_ist_noch_keine_antwort(self) -> None:
+        d = _lauf(_diskussion(runden=1), Attrappe({"Kerstin": "erst_409"}))
+        kerstin = [b for b in d.beitraege if b.name == "Kerstin"]
+        assert [b.art for b in kerstin] == ["beitrag"]
+
+    def test_bleibt_es_bei_409_steht_der_grund_dabei(self) -> None:
+        d = _lauf(_diskussion(runden=1), Attrappe({"Kerstin": "lehnt_ab"}), frist=10.0)
+        kerstin = next(b for b in d.beitraege if b.name == "Kerstin")
+        assert kerstin.art == "ausgelassen"
+        assert "Quittung 409: stecke in etwas anderem" in kerstin.text
 
     def test_unerreichbar_faellt_aus_der_reihe(self) -> None:
         kanal = Attrappe({"Tamino": "unerreichbar"})
@@ -610,3 +632,86 @@ class TestEntscheidung:
         text = als_markdown(d)
         assert "Stimmung: fair" in text
         assert text.count(", Abstimmung (") == 3
+
+
+class TestSpaeteAntwort:
+    """Die Frist von 10 s sind vier Blicke, die Attrappe "spaet" antwortet beim sechsten."""
+
+    def test_kommt_vor_dem_naechsten_wort_ins_protokoll(self) -> None:
+        kanal = Attrappe({"Tamino": "spaet"})
+        d = _lauf(_diskussion(runden=2), kanal, frist=10.0)
+        tamino = [b for b in d.beitraege if b.name == "Tamino" and b.runde == 1]
+        assert [b.art for b in tamino] == ["ausgelassen", "beitrag"]
+        assert "nach Ablauf der Frist" in tamino[1].hinweis
+        # Und die anderen bekommen ihn zu lesen.
+        assert any("Tamino sagt etwas zu k1" in text for _, text in kanal.gesendet)
+
+    def test_notizen_aus_der_vorbereitung(self) -> None:
+        d = _lauf(_diskussion(runden=1, recherche=True), Attrappe({"Tamino": "spaet"}),
+                  frist=60.0, frist_recherche=10.0)
+        tamino = next(t for t in d.teilnehmer if t.name == "Tamino")
+        assert tamino.ohne_recherche == ""
+        assert [b.art for b in d.beitraege if b.name == "Tamino"] == [
+            "ausgelassen", "vorbereitung", "beitrag"]
+
+    def test_spaeter_beitrag_entwertet_keine_stimmen(self) -> None:
+        d = _lauf(_diskussion(runden=1, entscheidung=True), Attrappe({"Kerstin": "spaet"}),
+                  frist=10.0)
+        assert {b.name for b in abgegebene_stimmen(d)} >= {"Amalia", "Tamino"}
+
+
+class TestLaenge:
+    def _lang(self, anzahl: int, text: str) -> Diskussion:
+        d = _diskussion(runden=anzahl + 1, entscheidung=True)
+        d.seiten_verteilen()
+        d.beitraege = [Beitrag(0, "Amalia", "ä" * 20_000, "", "vorbereitung"),
+                       Beitrag(1, "Moderator", "Neuer Fakt", "", "moderator")]
+        d.beitraege += [Beitrag(i, "Tamino", f"Nr {i}: {text}", "") for i in range(anzahl)]
+        return d
+
+    @pytest.mark.parametrize(("anzahl", "text"), [(200, "ö" * 400), (1, "ü" * 40_000)])
+    def test_auftrag_passt_immer_in_den_bus(self, anzahl: int, text: str) -> None:
+        d = self._lang(anzahl, text)
+        for auftrag in (anweisung(d, d.teilnehmer[0], anzahl, schluss=False),
+                        abstimmung(d, d.teilnehmer[0])):
+            assert len(auftrag.encode("utf-8")) <= MAX_AUFTRAG_BYTES
+            assert f"Nr {anzahl - 1}:" in auftrag  # der letzte Beitrag bleibt
+            assert "ekürzt" in auftrag
+            assert "[Moderator] Neuer Fakt" in auftrag
+            assert "200-Quittung" in auftrag
+
+    def test_kurzer_verlauf_bleibt_vollstaendig(self) -> None:
+        d = _diskussion()
+        d.beitraege = [Beitrag(1, "Tamino", "Kurz.", "")]
+        assert "ekürzt" not in anweisung(d, d.teilnehmer[0], 1, schluss=False)
+
+
+class TestBusKanal:
+    class Quelle(LokaleQuelle):
+        def __init__(self, *stati: int) -> None:
+            super().__init__(["gibt-es-nicht"])
+            self.stati = stati
+            self.hosts: list[str] = []
+
+        def senden_mit_kennung(self, an: str, text: str, *, topic: str = "", host: str = "",
+                               von: str = "") -> tuple[str, str]:
+            self.hosts.append(host)
+            return "k", ""
+
+        def verlauf(self, name: str, *, session_id: str = "", seit: str = "") -> list[Auftrag]:
+            return [Auftrag(auftrag_id="k", zustand="", verlauf=[
+                Ereignis(art="quittung", ts="", status=s, notiz=f"n{s}") for s in self.stati])]
+
+    def test_ferner_teilnehmer_bekommt_seine_post_dort(self) -> None:
+        quelle = self.Quelle()
+        kanal = BusKanal(quelle, "HIER", [Teilnehmer("A", rechner="DORT"), Teilnehmer("B")])
+        kanal.senden("A", "x")
+        kanal.senden("B", "x")
+        assert quelle.hosts == ["DORT", "HIER"]
+
+    @pytest.mark.parametrize(("stati", "erwartet"), [
+        ((202,), (None, "")), ((202, 409), (409, "n409")), ((409, 202, 200), (200, "n200"))])
+    def test_abschliessende_quittung_geht_vor(
+        self, stati: tuple[int, ...], erwartet: tuple[int | None, str]
+    ) -> None:
+        assert BusKanal(self.Quelle(*stati), "HIER").antwort("A", "k") == erwartet

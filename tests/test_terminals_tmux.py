@@ -7,6 +7,8 @@ still, weil es keinen Bildschirm gab.
 
 from __future__ import annotations
 
+import shutil
+import sys
 from pathlib import Path
 
 import pytest
@@ -16,9 +18,9 @@ from chatterdome.tui import starter
 
 
 def _linux(monkeypatch: pytest.MonkeyPatch, *, anzeige: bool, installiert: set[str]) -> None:
-    monkeypatch.setattr(terminals.sys, "platform", "linux")
+    monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(
-        terminals.shutil, "which", lambda p: f"/usr/bin/{p}" if p in installiert else None
+        shutil, "which", lambda p: f"/usr/bin/{p}" if p in installiert else None
     )
     for name in ("DISPLAY", "WAYLAND_DISPLAY"):
         monkeypatch.delenv(name, raising=False)

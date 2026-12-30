@@ -16,6 +16,7 @@ from textual_widgets import SearchInputWithHistory
 from chatterdome.i18n import format_datetime, t
 from chatterdome.kern.busansicht import BINDUNGSARTEN, ZEITRAEUME, ZUSTANDSGRUPPEN, filtere
 from chatterdome.kern.modelle import Auftrag
+from chatterdome.tui.widgets.scrollstand import scrollstand_halten
 
 # Feste Farben wie bei der Agentenampel: die Aussage haengt an der Farbe und
 # darf nicht mit dem Thema wandern.
@@ -178,9 +179,10 @@ class BusTabelle(Vertical):
                 sichtbar.sort(key=schluessel, reverse=self._absteigend)
         self._sichtbar = sichtbar
 
-        tabelle.clear()
-        for auftrag in sichtbar:
-            tabelle.add_row(*self._zeile(auftrag), key=auftrag.auftrag_id)
+        with scrollstand_halten(tabelle):
+            tabelle.clear()
+            for auftrag in sichtbar:
+                tabelle.add_row(*self._zeile(auftrag), key=auftrag.auftrag_id)
 
         self.query_one("#bus-leer", Static).display = not sichtbar
         self.post_message(self.FilterGeaendert(sichtbar))

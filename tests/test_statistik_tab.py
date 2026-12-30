@@ -13,10 +13,11 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
-from textual.widgets import Static
+from stille_quelle import StilleQuelle  # pytest legt tests/ in den Suchpfad
+from textual.widgets import Static, TabbedContent
 from textual_plotext import PlotextPlot
 
-from chatterdome.kern.modelle import Auftrag, Bestand, Busbestand, Ereignis, Namenspool
+from chatterdome.kern.modelle import Auftrag, Busbestand, Ereignis
 from chatterdome.kern.statistik import lade_statistik as echte_auswertung
 from chatterdome.tui import app as app_modul
 from chatterdome.tui.app import ChatterdomeApp
@@ -45,22 +46,6 @@ BUS = Busbestand(
         )
     ],
 )
-
-
-class StilleQuelle:
-    """Keine Unterprozesse - hier geht es nur um den Statistik-Tab."""
-
-    def bestand(self, *, mesh: bool = False, tokens: bool = False) -> Bestand:
-        return Bestand(rechner="TESTHOST", zeit="")
-
-    def namen(self) -> Namenspool:
-        return Namenspool()
-
-    def verlauf(self, name: str, *, session_id: str = "", seit: str = "") -> list[object]:
-        return []
-
-    def bestandsverlauf(self, grenze: int = 0) -> Busbestand:
-        return BUS
 
 
 @pytest.fixture
@@ -110,7 +95,7 @@ def app(
         "lade_statistik",
         lambda _pfad, auftraege=None, **rest: echte_auswertung(projekte, auftraege, **rest),
     )
-    gebaut = ChatterdomeApp(quelle=StilleQuelle())
+    gebaut = ChatterdomeApp(quelle=StilleQuelle(bus=BUS))
     monkeypatch.setattr(gebaut, "_frage_disclaimer", lambda: None)
     return gebaut
 
@@ -130,7 +115,7 @@ class TestTab:
         async with app.run_test() as pilot:
             await _oeffnen(pilot, app)
 
-            assert app.query_one("#bereiche").active == "tab-statistik"
+            assert app.query_one("#bereiche", TabbedContent).active == "tab-statistik"
             assert app._statistik is not None
             assert app._statistik.anfragen_gesamt == 4
 

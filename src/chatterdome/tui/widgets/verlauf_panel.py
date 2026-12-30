@@ -30,13 +30,16 @@ ZUSTAND_FARBE = {
     "completed": "green",
     "failed": "red",
     "cancelled": "red",
+    "expired": "red",
 }
 
 QUITTUNG_SCHLUESSEL = {
     200: "receipt.200",
     202: "receipt.202",
     403: "receipt.403",
+    408: "receipt.408",
     409: "receipt.409",
+    410: "receipt.410",
     503: "receipt.503",
 }
 """Quittungscodes auf Uebersetzungsschluessel.
@@ -57,6 +60,19 @@ class Blase(Static):
         super().__init__(inhalt, **kwargs)
         self.auftrag_id = auftrag_id
         self.klartext = inhalt.plain
+        self._inhalt = inhalt
+
+    def setze(self, inhalt: Text) -> bool:
+        """Uebernimmt einen neuen Inhalt.
+
+        :returns: Ob sich etwas geaendert hat.
+        """
+        if inhalt == self._inhalt and inhalt.spans == self._inhalt.spans:
+            return False
+        self._inhalt = inhalt
+        self.klartext = inhalt.plain
+        self.update(inhalt)
+        return True
 
 
 class VerlaufPanel(VerticalScroll):
@@ -79,6 +95,9 @@ class VerlaufPanel(VerticalScroll):
         super().__init__(**kwargs)
         self._partner = ""
         self._auftraege: list[Auftrag] = []
+        self._blasen: list[Blase] = []
+        """Was gerade steht. NICHT ueber children ermitteln: entfernte Blasen
+        haengen dort noch, bis Textual sie abgebaut hat."""
         self._takt = 0
         """Zaehlt die Takte fuer die laufenden Punkte, siehe kern/warten.py."""
 
@@ -97,9 +116,14 @@ class VerlaufPanel(VerticalScroll):
         """Entfernt alle Blasen und zeigt stattdessen einen Hinweis."""
         self._partner = ""
         self._auftraege = []
+        self._hinweis_zeigen(hinweis)
+
+    def _hinweis_zeigen(self, hinweis: str) -> None:
+        """Raeumt alles ab und zeigt einen Hinweis. Er kann Fremdtext enthalten."""
         for kind in list(self.children):
             kind.remove()
-        self.mount(Static(hinweis, classes="verlauf-hinweis"))
+        self._blasen = []
+        self.mount(Static(hinweis, classes="verlauf-hinweis", markup=False))
 
     TAKT_S = 0.5
     """Wie schnell die Punkte laufen. Halbe Sekunde ist sichtbar, ohne zu flackern."""
@@ -118,15 +142,27 @@ class VerlaufPanel(VerticalScroll):
         if any(a.zustand in OFFENE_ZUSTAENDE for a in self._auftraege):
             self._neu_zeichnen()
 
-    def zeigen(self, partner: str, auftraege: list[Auftrag]) -> None:
-        """Baut den Verlauf mit einem Agenten neu auf."""
+    def zeigen(self, partner: str, auftraege: list[Auftrag], fehler: str = "") -> None:
+        """Zeigt den Verlauf mit einem Agenten.
+
+        :param fehler: Warum die Abfrage scheiterte. Dann bleibt stehen, was vom
+            selben Partner schon zu sehen ist - ein leerer Verlauf saehe aus wie
+            "noch keine Auftraege".
+        """
+        if fehler:
+            if partner != self._partner or not self._blasen:
+                self._partner = partner
+                self._auftraege = []
+                self._hinweis_zeigen(t("chat.load_failed", fehler=fehler))
+            return
+        neuer_partner = partner != self._partner
         # Ein Wechsel des Partners hebt das Ausblenden auf - die Marke gilt fuer
         # den Verlauf, den der Anwender vor sich hatte, nicht fuer jeden anderen.
-        if partner != self._partner:
+        if neuer_partner:
             self._ausgeblendet.clear()
         self._partner = partner
         self._auftraege = list(auftraege)
-        self._neu_zeichnen()
+        self._neu_zeichnen(ans_ende=neuer_partner)
 
     def ansicht_leeren(self) -> None:
         """Blendet aus, was gerade zu sehen ist. Neue Auftraege kommen wieder."""
@@ -150,29 +186,55 @@ class VerlaufPanel(VerticalScroll):
 
     def sichtbarer_text(self) -> str:
         """Der sichtbare Verlauf als Klartext, fuer Zwischenablage und Datei."""
-        blasen = [k for k in self.children if isinstance(k, Blase)]
-        return "\n\n".join(b.klartext for b in blasen)
+        return "\n\n".join(b.klartext for b in self._blasen)
 
     def _sichtbare_auftraege(self) -> list[Auftrag]:
         return [a for a in self._auftraege if a.auftrag_id not in self._ausgeblendet]
 
-    def _neu_zeichnen(self) -> None:
-        for kind in list(self.children):
-            kind.remove()
+    def _neu_zeichnen(self, ans_ende: bool = False) -> None:
+        """Bringt die Blasen auf den Stand der Auftraege.
 
+        Bestehende Blasen bleiben stehen und bekommen nur neuen Inhalt. Ein
+        Neuaufbau risse den Lesenden bei jedem Takt ans Ende - bei einem offenen
+        Auftrag zweimal je Sekunde.
+
+        :param ans_ende: Auch dann ans Ende blaettern, wenn weiter oben gelesen wird.
+        """
         sichtbar = self._sichtbare_auftraege()
         if not sichtbar:
-            hinweis = t("chat.cleared") if self._ausgeblendet else t("chat.empty")
-            self.mount(Static(hinweis, classes="verlauf-hinweis"))
+            self._hinweis_zeigen(t("chat.cleared") if self._ausgeblendet else t("chat.empty"))
             return
 
-        for auftrag in sichtbar:
-            for ereignis in auftrag.verlauf:
-                klasse = "blase eigen" if ereignis.eigen else "blase fremd"
-                self.mount(
-                    Blase(self._blase(ereignis, auftrag), auftrag.auftrag_id, classes=klasse)
-                )
-        self.scroll_end(animate=False)
+        am_ende = ans_ende or not self._blasen or self.scroll_y >= self.max_scroll_y - 1
+        if not self._blasen:
+            for kind in list(self.children):
+                kind.remove()
+
+        soll = [
+            (auftrag.auftrag_id, "eigen" if ereignis.eigen else "fremd",
+             self._blase(ereignis, auftrag))
+            for auftrag in sichtbar for ereignis in auftrag.verlauf
+        ]
+        gleich = 0
+        for blase, (auftrag_id, seite, _inhalt) in zip(self._blasen, soll, strict=False):
+            if blase.auftrag_id != auftrag_id or not blase.has_class(seite):
+                break
+            gleich += 1
+
+        geaendert = False
+        for blase, (_id, _seite, inhalt) in zip(self._blasen[:gleich], soll, strict=False):
+            geaendert = blase.setze(inhalt) or geaendert
+        for blase in self._blasen[gleich:]:
+            blase.remove()
+        neu = [
+            Blase(inhalt, auftrag_id, classes=f"blase {seite}")
+            for auftrag_id, seite, inhalt in soll[gleich:]
+        ]
+        self._blasen = [*self._blasen[:gleich], *neu]
+        if neu:
+            self.mount_all(neu)
+        if am_ende and (neu or geaendert or ans_ende):
+            self.scroll_end(animate=False)
 
     def on_click(self, event: Click) -> None:
         """Rechtsklick meldet sich bei der App, alles andere laeuft weiter."""

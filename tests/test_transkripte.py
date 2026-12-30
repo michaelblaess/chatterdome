@@ -34,7 +34,7 @@ def _schreibe(ziel: Path, zeilen: list[dict[str, object]]) -> None:
     ziel.write_text("\n".join(json.dumps(z) for z in zeilen) + "\n", encoding="utf-8", newline="\n")
 
 
-def _verbrauch(**werte: int) -> dict[str, object]:
+def _verbrauch(**werte: int) -> dict[str, int]:
     voll = {
         "input_tokens": 0,
         "cache_creation_input_tokens": 0,
@@ -188,7 +188,7 @@ class TestZugDeduplizierung:
 
     def test_zeilen_ohne_kennung_zaehlen_einzeln(self, tmp_path: Path) -> None:
         """Ohne requestId gibt es nichts zusammenzufassen - jede Zeile bleibt."""
-        ohne = {
+        ohne: dict[str, object] = {
             "type": "assistant",
             "timestamp": _iso(1),
             "sessionId": "s1",
@@ -202,7 +202,7 @@ class TestZugDeduplizierung:
         assert sum(a.aus for a in gelesen) == 10
 
     def test_message_id_dient_als_rueckfall(self, tmp_path: Path) -> None:
-        satz = {
+        satz: dict[str, object] = {
             "type": "assistant",
             "timestamp": _iso(1),
             "sessionId": "s1",
@@ -424,3 +424,16 @@ class TestQuellenwahl:
         quellen = alle_quellen(projekte=claude, codex=codex)
 
         assert [q.agent for q in quellen] == [CLAUDE, CODEX]
+
+
+class TestLetzterName:
+    def test_umbenennung_gilt_auch_weit_hinten(self, tmp_path: Path) -> None:
+        def name(wert: str) -> dict[str, object]:
+            return {"type": "agent-name", "agentName": wert, "sessionId": "s1"}
+
+        fuellung: list[dict[str, object]] = [{"type": "user", "n": i} for i in range(100)]
+        _schreibe(tmp_path / "projekt" / "s1.jsonl",
+                  [name("Marga · BUERO"), *fuellung, name("\U0001f3b5 Tosca (2) · BUERO")])
+        assert lies_namen(tmp_path) == {"s1": "Tosca (2)"}
+        quelle = ClaudeQuelle(tmp_path)
+        assert quelle.name(next(iter(quelle.dateien()))) == ("s1", "Tosca (2)")

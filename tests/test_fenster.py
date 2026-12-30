@@ -45,6 +45,18 @@ class TestFensterName:
         assert fenster.TmuxFenster("agent-112803").sitzung == "agent-112803"
 
 
+def _mitschnitt(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    """Ersetzt tmux und sammelt, womit es gerufen worden waere."""
+    aufrufe: list[list[str]] = []
+
+    def tmux(args: list[str]) -> str:
+        aufrufe.append(args)
+        return ""
+
+    monkeypatch.setattr(fenster, "_tmux", tmux)
+    return aufrufe
+
+
 class TestTasten:
     def test_schreiben_ist_buchstaeblich(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Ohne ``-l`` deutet tmux Woerter wie "Enter" als Tastennamen.
@@ -52,8 +64,7 @@ class TestTasten:
         Ein Auftragstext, in dem "Enter" vorkommt, wuerde dann mitten im Satz
         eine Zeile abschicken.
         """
-        aufrufe: list[list[str]] = []
-        monkeypatch.setattr(fenster, "_tmux", lambda args: (aufrufe.append(args), "")[1])
+        aufrufe = _mitschnitt(monkeypatch)
 
         fenster.TmuxFenster("agent-1").schreiben("bitte Enter druecken")
 
@@ -62,8 +73,7 @@ class TestTasten:
         assert aufrufe[0][-1] == "bitte Enter druecken"
 
     def test_taste_ohne_literal(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        aufrufe: list[list[str]] = []
-        monkeypatch.setattr(fenster, "_tmux", lambda args: (aufrufe.append(args), "")[1])
+        aufrufe = _mitschnitt(monkeypatch)
 
         fenster.TmuxFenster("agent-1").taste("Enter")
 
@@ -71,8 +81,7 @@ class TestTasten:
         assert aufrufe[0][-1] == "Enter"
 
     def test_leere_eingabe_ruft_nicht_auf(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        aufrufe: list[list[str]] = []
-        monkeypatch.setattr(fenster, "_tmux", lambda args: (aufrufe.append(args), "")[1])
+        aufrufe = _mitschnitt(monkeypatch)
 
         fenster.TmuxFenster("agent-1").schreiben("")
         fenster.TmuxFenster("agent-1").taste("")

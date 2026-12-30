@@ -14,29 +14,13 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from stille_quelle import StilleQuelle  # pytest legt tests/ in den Suchpfad
 from textual.widgets import DataTable, Static, TabbedContent
 
-from chatterdome.kern.modelle import Bestand, Busbestand, Namenspool
 from chatterdome.kern.suche import Suchindex
 from chatterdome.kern.transkripte import ClaudeQuelle
 from chatterdome.tui.app import ChatterdomeApp
 from chatterdome.tui.widgets.such_panel import SuchPanel
-
-
-class StilleQuelle:
-    """Keine Unterprozesse - hier geht es nur um den Suchreiter."""
-
-    def bestand(self, *, mesh: bool = False, tokens: bool = False) -> Bestand:
-        return Bestand(rechner="TESTHOST", zeit="")
-
-    def namen(self) -> Namenspool:
-        return Namenspool()
-
-    def verlauf(self, name: str, *, session_id: str = "", seit: str = "") -> list[object]:
-        return []
-
-    def bestandsverlauf(self, grenze: int = 0) -> Busbestand:
-        return Busbestand(rechner="TESTHOST", verfall_stunden=24, auftraege=[])
 
 
 @pytest.fixture
@@ -115,7 +99,7 @@ class TestSuchreiter:
         async with app.run_test(size=(140, 45)) as pilot:
             await _oeffnen(pilot, app)
 
-            assert app.query_one("#bereiche").active == "tab-suche"
+            assert app.query_one("#bereiche", TabbedContent).active == "tab-suche"
             assert app._index_gebaut is True
             assert app._suchindex.bestand() == (1, 2)
 
@@ -150,7 +134,9 @@ class TestSuchreiter:
             fokus = app.focused
             assert fokus is not None and fokus.id == "such-eingabe"
 
-    async def test_index_wird_nur_einmal_gebaut(self, app: ChatterdomeApp) -> None:
+    async def test_index_wird_nur_einmal_gebaut(
+        self, app: ChatterdomeApp, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         """EIN Tastendruck loest zwei Wege aus - gebaut werden darf nur einmal.
 
         ``action_show_search`` setzt den Reiter, das feuert ``TabActivated``,
@@ -164,9 +150,12 @@ class TestSuchreiter:
         """
         laeufe: list[int] = []
         echt = app._suchindex.aktualisiere
-        app._suchindex.aktualisiere = lambda quellen=None, melde=None: (
-            laeufe.append(1) or echt(quellen, melde)
-        )
+
+        def gezaehlt(*args: Any, **kwargs: Any) -> Any:
+            laeufe.append(1)
+            return echt(*args, **kwargs)
+
+        monkeypatch.setattr(app._suchindex, "aktualisiere", gezaehlt)
         async with app.run_test(size=(140, 45)) as pilot:
             await _oeffnen(pilot, app)
 

@@ -9,9 +9,10 @@ waere morgen rot, ohne dass sich Code geaendert haette.
 from __future__ import annotations
 
 import pytest
-from textual.widgets import DataTable, Select, Static
+from stille_quelle import StilleQuelle  # pytest legt tests/ in den Suchpfad
+from textual.widgets import DataTable, Select, Static, TabbedContent
 
-from chatterdome.kern.modelle import Auftrag, Bestand, Busbestand, Ereignis, Namenspool
+from chatterdome.kern.modelle import Auftrag, Busbestand, Ereignis
 from chatterdome.tui.app import ChatterdomeApp
 from chatterdome.tui.widgets.bus_tabelle import BusTabelle
 
@@ -68,25 +69,9 @@ BESTAND = Busbestand(
 )
 
 
-class StilleQuelle:
-    """Keine Unterprozesse - hier geht es nur um den Bus-Tab."""
-
-    def bestand(self, *, mesh: bool = False, tokens: bool = False) -> Bestand:
-        return Bestand(rechner="TESTHOST", zeit="")
-
-    def namen(self) -> Namenspool:
-        return Namenspool()
-
-    def verlauf(self, name: str, *, session_id: str = "", seit: str = "") -> list[object]:
-        return []
-
-    def bestandsverlauf(self, grenze: int = 0) -> Busbestand:
-        return BESTAND
-
-
 @pytest.fixture
 def app(monkeypatch: pytest.MonkeyPatch) -> ChatterdomeApp:
-    gebaut = ChatterdomeApp(quelle=StilleQuelle())
+    gebaut = ChatterdomeApp(quelle=StilleQuelle(bus=BESTAND))
     monkeypatch.setattr(gebaut, "_frage_disclaimer", lambda: None)
     return gebaut
 
@@ -107,7 +92,7 @@ class TestTab:
         async with app.run_test() as pilot:
             await _oeffnen(pilot, app)
 
-            assert app.query_one("#bereiche").active == "tab-bus"
+            assert app.query_one("#bereiche", TabbedContent).active == "tab-bus"
             assert app._busbestand is not None
             assert len(app._busbestand.auftraege) == 3
 

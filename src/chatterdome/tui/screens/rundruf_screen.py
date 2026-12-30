@@ -83,23 +83,26 @@ class RundrufScreen(ModalScreen[RundrufErgebnis | None]):
         Binding("ctrl+s", "senden", "senden", show=False),
     ]
 
-    def __init__(self, agenten: list[Agent], reserviert: list[str], **kwargs: Any) -> None:
+    def __init__(self, agenten: list[Agent], reserviert: list[str], entwurf: str = "",
+                 **kwargs: Any) -> None:
         """
         :param agenten: alle sichtbaren Agenten.
         :param reserviert: Namen aus dem Namenspool, die vorab vergeben sind -
             derzeit "Operator". Sie sind ueber den Schalter zuschaltbar.
+        :param entwurf: Text eines gescheiterten Rundrufs, damit er nicht verloren ist.
         """
         super().__init__(**kwargs)
         self._alle = [a for a in agenten if not a.selbst]
         self._reserviert = {n.casefold() for n in reserviert}
+        self._entwurf = entwurf
 
     # -- Aufbau ---------------------------------------------------------
 
     def compose(self) -> ComposeResult:
         with Vertical():
             yield Static(t("broadcast.title"), id="rundruf-titel")
-            yield Static(self._zielzeile(False), id="rundruf-ziele")
-            yield TextArea(id="rundruf-text")
+            yield Static(self._zielzeile(False), id="rundruf-ziele", markup=False)
+            yield TextArea(self._entwurf, id="rundruf-text")
             yield Checkbox(t("broadcast.include_operator"), value=False, id="rundruf-operator")
             with Horizontal(id="rundruf-knoepfe"):
                 yield Button(t("broadcast.send"), variant="primary", id="rundruf-senden")

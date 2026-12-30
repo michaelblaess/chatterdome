@@ -11,6 +11,8 @@ from textual.containers import Horizontal, Vertical
 from textual.screen import ModalScreen
 from textual.widgets import Button, Static
 
+from chatterdome.i18n import t
+
 
 class BestaetigungScreen(ModalScreen[bool]):
     """Fragt nach und gibt True oder False zurueck."""
@@ -50,18 +52,28 @@ class BestaetigungScreen(ModalScreen[bool]):
         Binding("escape", "nein", "Abbrechen"),
     ]
 
-    def __init__(self, *, titel: str, text: str, **kwargs: Any) -> None:
+    def __init__(self, *, titel: str, text: str, aktion: str, **kwargs: Any) -> None:
+        """
+        :param text: darf Fremdtext enthalten, er wird woertlich angezeigt.
+        :param aktion: Beschriftung des bestaetigenden Knopfs, passend zur Folge.
+        """
         super().__init__(**kwargs)
         self._titel = titel
         self._text = text
+        self._aktion = aktion
 
     def compose(self) -> ComposeResult:
         with Vertical():
-            yield Static(self._titel, id="frage-titel")
-            yield Static(self._text, id="frage-text")
+            yield Static(self._titel, id="frage-titel", markup=False)
+            yield Static(self._text, id="frage-text", markup=False)
             with Horizontal(id="frage-knoepfe"):
-                yield Button("Beenden", variant="error", id="frage-ja")
-                yield Button("Abbrechen (Esc)", variant="default", id="frage-nein")
+                yield Button(self._aktion, variant="error", id="frage-ja")
+                yield Button(f"{t('common.btn_cancel')} (Esc)", variant="default", id="frage-nein")
+
+    def on_mount(self) -> None:
+        # Der Fokus liegt auf Abbrechen: eine Eingabetaste, die noch dem Fenster
+        # davor galt, darf nichts beenden.
+        self.query_one("#frage-nein", Button).focus()
 
     @on(Button.Pressed, "#frage-ja")
     def _ja(self) -> None:

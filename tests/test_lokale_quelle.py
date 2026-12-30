@@ -9,8 +9,12 @@ from __future__ import annotations
 
 import json
 import sys
+from collections.abc import Mapping
+
+import pytest
 
 from chatterdome.kern.lokale_quelle import LokaleQuelle
+from chatterdome.kern.meldung import melde
 from chatterdome.kern.modelle import Ampel
 
 ANTWORT = {
@@ -115,7 +119,7 @@ NODE_FEHLER = (
 ``~/.local/bin`` nach einem Ordnerwechsel noch auf den alten Pfad zeigte."""
 
 
-def _quelle(nutzlast: dict[str, object]) -> LokaleQuelle:
+def _quelle(nutzlast: Mapping[str, object]) -> LokaleQuelle:
     """Baut eine Quelle, deren Befehl eine feste Antwort ausgibt."""
     skript = f"import sys; sys.stdout.write({json.dumps(json.dumps(nutzlast))})"
     return LokaleQuelle([sys.executable, "-c", skript])
@@ -237,3 +241,48 @@ class TestMesh:
         assert bestand.beschaeftigt == 1
         assert bestand.offene_auftraege == 1
         assert bestand.tokens == 42
+
+
+class TestUnvollstaendig:
+    def test_gescheiterte_abfrage_ist_keine_leere(self) -> None:
+        bestand = _scheiternde_quelle("kaputt").bestand()
+        assert not bestand.vollstaendig
+        assert bestand.fehler == ["kaputt"]
+        assert _scheiternde_quelle("kaputt").namen().fehler == "kaputt"
+
+    def test_lokal_mit_vermerk_grenzen_und_wartegrund(self) -> None:
+        bestand = _quelle({
+            "rechner": "Testhost", "unvollstaendig": True, "fehler": "Prozessliste fehlt",
+            "instanzen": [{"name": "Klara", "status": "waiting", "wartetAuf": "Freigabe"}],
+            "limits": {"fuenfStunden": 41.5, "fuenfStundenBis": 1767100000, "siebenTage": None,
+                       "siebenTageBis": 0, "stand": "2026-12-30T10:00:00Z"},
+        }).bestand()
+        assert not bestand.vollstaendig
+        assert bestand.ausgefallen == {"TESTHOST"}
+        assert bestand.fehler == ["Prozessliste fehlt"]
+        assert bestand.agenten[0].wartet_auf == "Freigabe"
+        assert bestand.limits is not None
+        assert (bestand.limits.fuenf_stunden, bestand.limits.sieben_tage) == (41.5, None)
+
+    def test_mesh_nennt_den_ausgefallenen_rechner(self) -> None:
+        bestand = _quelle(MESH).bestand(mesh=True)
+        assert bestand.ausgefallen == {"DELL"}
+        assert bestand.vollstaendig
+
+    def test_verlauf_nennt_den_fehler(self) -> None:
+        assert _scheiternde_quelle("kaputt").verlauf_mit_fehler("Klara") == ([], "kaputt")
+        assert _quelle(VERLAUF).verlauf_mit_fehler("Klara")[1] == ""
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="Grenze der Windows-Befehlszeile")
+    def test_zu_langer_text_heisst_nicht_befehl_nicht_gefunden(self) -> None:
+        fehler = LokaleQuelle([sys.executable, "-c", "pass"]).senden("Klara", "x" * 33_000)
+        assert "zu lang" in fehler
+
+
+class TestMeldung:
+    def test_uebergibt_titel_und_text(self) -> None:
+        skript = "import sys; sys.exit(0 if sys.argv[1:] == ['notify', 'Titel', 'Text'] else 1)"
+        assert melde("Titel", "Text", LokaleQuelle([sys.executable, "-c", skript])) == ""
+
+    def test_fehler_kommt_als_text_zurueck(self) -> None:
+        assert melde("T", "x", _scheiternde_quelle("kein Netz")) == "kein Netz"

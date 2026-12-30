@@ -24,7 +24,7 @@ from chatterdome.kern.gedaechtnis import (
     Notiz,
     schaetze_tokens,
 )
-from chatterdome.tui.schutz import klartext
+from chatterdome.tui.schutz import Vorlage
 from chatterdome.tui.widgets.balken import balken
 
 
@@ -46,6 +46,7 @@ class GedaechtnisDetail(VerticalScroll):
         self._bestand: Gedaechtnis | None = None
         self._notiz: Notiz | None = None
         self._laeuft = False
+        self._vorlage = Vorlage()
 
     def compose(self) -> ComposeResult:
         yield Static(t("mem.loading"), id="gedaechtnis-inhalt", markup=True)
@@ -69,27 +70,29 @@ class GedaechtnisDetail(VerticalScroll):
 
     def _zeichnen(self) -> None:
         ziel = self.query_one("#gedaechtnis-inhalt", Static)
+        self._vorlage = Vorlage()
         if self._bestand is None:
             ziel.update(t("mem.loading"))
             return
         if not self._bestand.notizen:
             # Ohne diesen Zweig bliebe "wird gelesen" stehen, und ein falsch
             # eingetragener Pfad saehe aus wie ein haengendes Programm.
-            ziel.update(t("mem.no_dir", pfad=klartext(str(self._bestand.verzeichnis))))
+            pfad = self._vorlage.fremd(str(self._bestand.verzeichnis))
+            ziel.update(self._vorlage.inhalt(t("mem.no_dir", pfad=pfad)))
             return
         if self._notiz is not None:
-            ziel.update("\n".join(self._notiz_text(self._notiz)))
+            ziel.update(self._vorlage.inhalt("\n".join(self._notiz_text(self._notiz))))
             return
-        ziel.update("\n".join(self._uebersicht(self._bestand)))
+        ziel.update(self._vorlage.inhalt("\n".join(self._uebersicht(self._bestand))))
 
     def _verweis(self, text: str, ziel: str) -> str:
         """Klickbarer Verweis, wenn die App das Mischgut mitbringt.
 
-        Der Text MUSS entschaerft werden: eckige Klammern im Fremdtext liest
-        Rich sonst als Auszeichnung, und der Verweis wird sichtbar leer.
+        Der Text MUSS entschaerft werden: eckige Klammern im Fremdtext sind
+        sonst eine Auszeichnung, und der Verweis wird sichtbar leer.
         """
         macher = getattr(self.app, "link_markup", None)
-        sicher = klartext(text)
+        sicher = self._vorlage.fremd(text)
         return str(macher(sicher, ziel)) if callable(macher) else sicher
 
     # -- Uebersicht -----------------------------------------------------
@@ -201,7 +204,7 @@ class GedaechtnisDetail(VerticalScroll):
         zeilen = [f"[bold]{t('mem.types.title')}[/]", ""]
         for typ, anzahl in nach_typ.items():
             zeilen.append(
-                f"  [dim]{typ:<12}[/] {_balken(anzahl / hoechster, 22)} "
+                f"  [dim]{self._vorlage.fremd(f'{typ:<12}')}[/] {_balken(anzahl / hoechster, 22)} "
                 f"[bold]{anzahl:>3}[/]"
             )
         zeilen.append("")
@@ -269,7 +272,7 @@ class GedaechtnisDetail(VerticalScroll):
         for notiz in groesste:
             zeilen.append(
                 f"  {_balken(notiz.zeilen / hoechster, 18)} [bold]{notiz.zeilen:>4}[/] "
-                f"[dim]{klartext(notiz.name)}[/]"
+                f"[dim]{self._vorlage.fremd(notiz.name)}[/]"
             )
         zeilen.append("")
         return zeilen
@@ -293,21 +296,21 @@ class GedaechtnisDetail(VerticalScroll):
     # -- Einzelne Notiz -------------------------------------------------
 
     def _notiz_text(self, notiz: Notiz) -> list[str]:
-        zeilen = [f"[bold]{klartext(notiz.name)}[/]"]
+        zeilen = [f"[bold]{self._vorlage.fremd(notiz.name)}[/]"]
         if notiz.index_text and notiz.index_text != notiz.name:
-            zeilen.append(f"[dim]{klartext(notiz.index_text)}[/]")
+            zeilen.append(f"[dim]{self._vorlage.fremd(notiz.index_text)}[/]")
         zeilen.append("")
 
         if notiz.beschreibung:
             zeilen += [
                 f"[bold]{t('mem.detail.desc')}[/]",
-                f"  {klartext(notiz.beschreibung)}",
+                f"  {self._vorlage.fremd(notiz.beschreibung)}",
                 "",
             ]
 
         zeilen += [
             f"[bold]{t('mem.detail.facts')}[/]",
-            f"  {t('mem.detail.type')}: {notiz.typ or '?'}",
+            f"  {t('mem.detail.type')}: {self._vorlage.fremd(notiz.typ or '?')}",
             "  "
             + t(
                 "mem.detail.lines",
@@ -319,7 +322,7 @@ class GedaechtnisDetail(VerticalScroll):
         if notiz.im_index:
             zeilen.append(
                 f"  {t('mem.detail.index')}: "
-                f"{t('mem.detail.index_yes', text=klartext(notiz.index_text))}"
+                f"{t('mem.detail.index_yes', text=self._vorlage.fremd(notiz.index_text))}"
             )
         else:
             zeilen.append(
@@ -339,14 +342,14 @@ class GedaechtnisDetail(VerticalScroll):
         return zeilen
 
     def _verweise(self, notiz: Notiz) -> list[str]:
-        aus = ", ".join(klartext(z) for z in notiz.verweist_auf) or t("mem.detail.none")
-        ein = ", ".join(klartext(z) for z in notiz.eingehend) or t("mem.detail.none")
+        aus = ", ".join(self._vorlage.fremd(z) for z in notiz.verweist_auf) or t("mem.detail.none")
+        ein = ", ".join(self._vorlage.fremd(z) for z in notiz.eingehend) or t("mem.detail.none")
         zeilen = [
             f"[bold]{t('mem.detail.out')}[/] ({len(notiz.verweist_auf)})",
             f"  [dim]{aus}[/]",
         ]
         if notiz.tote_verweise:
-            tot = ", ".join(klartext(z) for z in notiz.tote_verweise)
+            tot = ", ".join(self._vorlage.fremd(z) for z in notiz.tote_verweise)
             zeilen.append(f"  [#e74c3c]{t('mem.detail.dead')}: {tot}[/]")
         zeilen += [
             "",

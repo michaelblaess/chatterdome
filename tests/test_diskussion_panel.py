@@ -21,9 +21,7 @@ from chatterdome.tui.widgets.diskussion_panel import DiskussionsPanel, _AgentZei
 
 
 def _app() -> ChatterdomeApp:
-    # FakeQuelle aus test_app erfuellt das Protokoll nicht ganz (bestandsverlauf
-    # fehlt) - dieselbe Altlast wie dort, fuer diese Tests ohne Belang.
-    app = ChatterdomeApp(quelle=FakeQuelle())  # type: ignore[arg-type]
+    app = ChatterdomeApp(quelle=FakeQuelle())
     app._frage_disclaimer = lambda: None  # type: ignore[method-assign]
     return app
 

@@ -27,15 +27,17 @@ from textual_widgets import vim_navigation_bindings
 
 from chatterdome.i18n import t
 from chatterdome.kern.modelle import KONTEXT_KRITISCH, Agent, Ampel
-from chatterdome.tui.schutz import klartext, klartext_oder_nichts
+from chatterdome.tui.schutz import woertlich, woertlich_oder_nichts
 from chatterdome.tui.widgets import roboter
 from chatterdome.tui.widgets.agenten_anzeige import (
     AMPEL_FARBE,
     BLINK_STIL,
+    WARTE_STIL,
     _alter,
     _aufgabe,
     _dauer,
     _tokens,
+    _wartetext,
 )
 from chatterdome.tui.widgets.balken import balken
 from chatterdome.tui.widgets.roboter import Gesicht
@@ -114,6 +116,10 @@ def bild_zu(agent: Agent, verwaist: bool, takt: int, post_bis: int = 0) -> Bild:
     post = takt < post_bis and takt % 2 == 0
     if not agent.erreichbar:
         return Bild(Gesicht.AUS, warnung_an=warnung, post_an=post)
+    if agent.wartet:
+        # Kein suchender Blick wie beim Arbeiten: es geht hier gerade nichts
+        # voran. Das Licht blinkt, denn genau das soll auffallen.
+        return Bild(Gesicht.WACH, licht_an=takt // 2 % 2 == 0, warnung_an=warnung, post_an=post)
     if verwaist:
         return Bild(Gesicht.SCHLAEFT, schlafzeichen=takt // 4 % 3, warnung_an=warnung, post_an=post)
     if agent.ampel is Ampel.BESCHAEFTIGT:
@@ -226,8 +232,13 @@ def kachel_text(agent: Agent, beschriftung: str, breite: int, bild: Bild, verwai
         zeilen.append(_mittig(gerahmt, breite))
 
     zeilen.append(_mittig(_namenszeile(agent, beschriftung, breite, bild), breite))
-    aufgabe = _aufgabe(agent.aufgabe, breite) if agent.aufgabe else "-"
-    zeilen.append(_mittig(Text(aufgabe, style="" if agent.aufgabe else "dim"), breite))
+    if wartetext := _wartetext(agent):
+        # Statt des Auftrags: worauf die Sitzung wartet, ist jetzt die Nachricht.
+        # Der Auftrag steht weiter im Hinweis unter der Maus.
+        zeilen.append(_mittig(Text(f" {wartetext} ", style=WARTE_STIL), breite))
+    else:
+        aufgabe = _aufgabe(agent.aufgabe, breite) if agent.aufgabe else "-"
+        zeilen.append(_mittig(Text(aufgabe, style="" if agent.aufgabe else "dim"), breite))
     zeilen.append(_kontextzeile(agent, breite, bild))
     zeilen.append(_zeitzeile(agent, verwaist, breite))
     return Text("\n", no_wrap=True).join(zeilen)
@@ -272,8 +283,8 @@ class AgentenKachel(Static):
         self._verwaist = agent.verwaist()
         self._zustand_setzen()
         # Ein Rahmentitel wertet Markup aus, der Rechnername kommt aus dem Mesh.
-        self.border_subtitle = klartext(agent.rechner) if mehrere_rechner else ""
-        self.tooltip = klartext_oder_nichts(self._hinweis())
+        self.border_subtitle = woertlich(agent.rechner) if mehrere_rechner else ""
+        self.tooltip = woertlich_oder_nichts(self._hinweis())
         self._bild = bild_zu(agent, self._verwaist, self._takt, self._post_bis)
         self.refresh()
 
@@ -284,9 +295,10 @@ class AgentenKachel(Static):
     def _zustand_setzen(self) -> None:
         a = self.agent
         self.set_class(not a.erreichbar, "weg")
-        self.set_class(a.erreichbar and self._verwaist, "verwaist")
-        self.set_class(a.erreichbar and not self._verwaist and a.ampel is Ampel.BESCHAEFTIGT,
-                       "beschaeftigt")
+        self.set_class(a.wartet, "wartet")
+        self.set_class(a.erreichbar and self._verwaist and not a.wartet, "verwaist")
+        self.set_class(a.wartet or (a.erreichbar and not self._verwaist
+                                    and a.ampel is Ampel.BESCHAEFTIGT), "beschaeftigt")
         self.set_class(a.erreichbar and not self._verwaist and a.ampel is Ampel.FREI, "frei")
 
     def ticken(self, takt: int) -> None:
@@ -336,6 +348,9 @@ class AgentenKacheln(ScrollableContainer):
     }}
     AgentenKachel.beschaeftigt.puls {{
         border: round #f1c40f 35%;
+    }}
+    AgentenKachel.wartet {{
+        border: heavy #f1c40f;
     }}
     AgentenKachel.weg {{
         border: round #e74c3c;
@@ -389,7 +404,8 @@ class AgentenKacheln(ScrollableContainer):
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
         self._kacheln: list[AgentenKachel] = []
-        self._cursor = 0
+        self._cursor = -1
+        self._gezeigt = False
         self._takt_nummer = 0
         self._spalten = 3
         self._animiert = False
@@ -429,14 +445,21 @@ class AgentenKacheln(ScrollableContainer):
             kachel.remove()
         if neu:
             self.mount(*neu)
+        # Nur beim ersten Mal dorthin blaettern. Danach kommt der Bestand alle paar
+        # Sekunden, und wer weitergeblaettert hat, will dort bleiben.
+        erstmals = not self._gezeigt and bool(agenten)
+        self._gezeigt = self._gezeigt or erstmals
+        if not erstmals:
+            self._cursor = cursor
         self.markiere(cursor)
 
     def markiere(self, index: int) -> None:
         """Zeichnet die Markierung. Wer markiert ist, entscheidet die Tabelle."""
+        gewandert = index != self._cursor
         self._cursor = index
         for i, kachel in enumerate(self._kacheln):
             kachel.set_class(i == index, "markiert")
-        if 0 <= index < len(self._kacheln):
+        if gewandert and 0 <= index < len(self._kacheln):
             self.call_after_refresh(self._cursor_zeigen, self._kacheln[index])
 
     def _cursor_zeigen(self, kachel: AgentenKachel) -> None:

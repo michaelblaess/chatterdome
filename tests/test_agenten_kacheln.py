@@ -370,7 +370,7 @@ class TestBedienung:
                 aufrufe.append(1)
                 return kachel
 
-            kachel.refresh = gezaehlt  # type: ignore[method-assign,assignment]
+            kachel.refresh = gezaehlt  # type: ignore[method-assign]
             lidschlag = 32 * 5 - roboter.kennzahl("Anna") % 32
             kachel.ticken(lidschlag)
             assert len(aufrufe) == 1
@@ -383,7 +383,7 @@ class TestBedienung:
 class TestInDerAnwendung:
     @staticmethod
     def _app() -> ChatterdomeApp:
-        app = ChatterdomeApp(quelle=FakeQuelle())  # type: ignore[arg-type]
+        app = ChatterdomeApp(quelle=FakeQuelle())
         app._frage_disclaimer = lambda: None  # type: ignore[method-assign]
         return app
 

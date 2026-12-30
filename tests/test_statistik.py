@@ -9,14 +9,15 @@ fiele - eine reine Summenpruefung waere in allen vier Faellen gruen geblieben.
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime, timedelta
+from dataclasses import replace
+from datetime import UTC, date, datetime, timedelta, tzinfo
 from pathlib import Path
 
 import pytest
 
+from chatterdome.kern import statistik
 from chatterdome.kern.modelle import Auftrag, Ereignis
 from chatterdome.kern.statistik import (
-    Anfrage,
     Sitzungsspanne,
     alterskoerbe,
     bustage,
@@ -25,12 +26,11 @@ from chatterdome.kern.statistik import (
     hoechste_gleichzeitigkeit,
     lade_statistik,
     liegekoerbe,
-    lies_anfragen,
-    lies_namen,
     ordnerwerte,
     spannen,
     tagesreihe,
 )
+from chatterdome.kern.transkripte import Anfrage, lies_anfragen, lies_namen
 
 JETZT = datetime(2026, 8, 7, 12, 0, tzinfo=UTC)
 
@@ -403,3 +403,43 @@ class TestEinstieg:
 
         [sitzung] = s.sitzungen
         assert sitzung.stunden == pytest.approx(24 * 40 - 1, abs=0.1)
+
+
+class Berlin(tzinfo):
+    """Mitteleuropa im zweiten Halbjahr 2026. zoneinfo hat unter Windows keine Daten."""
+
+    def dst(self, dt: datetime | None) -> timedelta:
+        sommer = dt is None or dt.replace(tzinfo=None) < datetime(2026, 10, 25, 3)
+        return timedelta(hours=1 if sommer else 0)
+
+    def utcoffset(self, dt: datetime | None) -> timedelta:
+        return timedelta(hours=1) + self.dst(dt)
+
+    def tzname(self, dt: datetime | None) -> str:
+        return "MEZ"
+
+
+class TestOrtszeit:
+    def test_kurz_nach_mitternacht_gehoert_zum_neuen_tag(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(statistik, "ORTSZONE", Berlin())
+        # 22:30 UTC am 6. August ist 00:30 Uhr am 7. in Berlin.
+        spaet = datetime(2026, 8, 6, 22, 30, tzinfo=UTC)
+        reihe = tagesreihe([replace(_anfrage(), ts=spaet)], [], von=date(2026, 8, 6),
+                           bis=date(2026, 8, 7))
+        assert [t.anfragen for t in reihe] == [0, 1]
+        spanne = Sitzungsspanne("s1", beginn=spaet, ende=spaet + timedelta(minutes=5))
+        assert hoechste_gleichzeitigkeit([spanne], date(2026, 8, 7)) == 1
+        assert hoechste_gleichzeitigkeit([spanne], date(2026, 8, 6)) == 0
+
+    def test_tag_der_zeitumstellung_hat_25_stunden(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(statistik, "ORTSZONE", Berlin())
+        laenge = (statistik._mitternacht(date(2026, 10, 26)).astimezone(UTC)
+                  - statistik._mitternacht(date(2026, 10, 25)).astimezone(UTC))
+        assert laenge == timedelta(hours=25)
+
+
+def test_sitzung_mit_einer_anfrage_zaehlt_mit() -> None:
+    spanne = Sitzungsspanne("s1", beginn=JETZT, ende=JETZT)
+    assert hoechste_gleichzeitigkeit([spanne], JETZT.date()) == 1

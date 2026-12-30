@@ -116,8 +116,12 @@ class TestModell:
         assert (eintrag.thema, eintrag.modell) == ("Alt", "")
         geladen = archiv.laden(1)
         assert geladen is not None and geladen[0].teilnehmer[0].name == "Agatha"
+        assert geladen[0].teilnehmer[0].rechner == ""
         geladen[0].modell = "opus"
+        geladen[0].teilnehmer[0].rechner = "DORT"
         archiv.speichern(geladen[0])
+        erneut = archiv.laden(1)
+        assert erneut is not None and erneut[0].teilnehmer[0].rechner == "DORT"
         assert archiv.liste()[0].modell == "opus"
 
 

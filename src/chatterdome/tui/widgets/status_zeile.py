@@ -98,6 +98,10 @@ class StatusZeile(StatusBar):  # type: ignore[misc]
             # Abfrage, die Token-Summe nur mit --tokens.
             StatusItem(t("status.context"), _tokens(bestand.kontext)),
         ]
+        # Nur wenn es welche gibt: eine Null braucht hier niemand.
+        if bestand.wartende:
+            posten.insert(2, StatusItem(
+                t("status.waiting"), str(len(bestand.wartende)), value_style="bold #f1c40f"))
         # Ohne --tokens ist die Summe 0. Eine Null anzuzeigen, die nur
         # "nicht ermittelt" heisst, behauptet etwas Falsches - dann lieber
         # gar keine Spalte.

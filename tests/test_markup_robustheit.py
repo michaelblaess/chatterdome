@@ -18,13 +18,14 @@ from pathlib import Path
 import pytest
 from rich.console import Console
 from rich.text import Text
+from stille_quelle import StilleQuelle  # pytest legt tests/ in den Suchpfad
 from textual.coordinate import Coordinate
 from textual_widgets import LogPanel
 
 from chatterdome.kern.gedaechtnis import Notiz
-from chatterdome.kern.modelle import Agent, Bestand, Busbestand, Namenspool
+from chatterdome.kern.modelle import Agent
 from chatterdome.tui.app import ChatterdomeApp
-from chatterdome.tui.schutz import klartext, klartext_oder_nichts
+from chatterdome.tui.schutz import klartext, woertlich, woertlich_oder_nichts
 from chatterdome.tui.screens.detail_screen import DetailScreen
 from chatterdome.tui.widgets.agenten_tabelle import AgentenDaten, AgentenTabelle
 from chatterdome.tui.widgets.notizen_tabelle import NotizenDaten, NotizenTabelle
@@ -69,10 +70,16 @@ class TestSchutz:
     def test_klartext_macht_aus_der_klammer_wieder_zeichen(self) -> None:
         assert "[/usage-Screenshot]" in Text.from_markup(klartext(GIFT)).plain
 
+    def test_woertlich_laesst_jedes_zeichen_stehen(self) -> None:
+        # Rich-Maskierung schuetzt nur vor Rich: Textual liest "[ @click=...]" und
+        # "[$x]" trotzdem als Auszeichnung.
+        for text in (GIFT, "[ @click=app.quit]hier[/]", "[WARN] voll", "[$x] y", "C:\\a\\"):
+            assert woertlich(text).plain == text
+
     def test_nichts_bleibt_nichts(self) -> None:
         # Ein Hinweisfeld erwartet None - ein leerer Text ergaebe ein leeres
         # Kaestchen am Mauszeiger.
-        assert klartext_oder_nichts(None) is None
+        assert woertlich_oder_nichts(None) is None
 
 
 class TestDetailansicht:
@@ -99,25 +106,9 @@ class TestDetailansicht:
             _gerendert(block)
 
 
-class StilleQuelle:
-    """Liefert einen Agenten mit vergiftetem Prompt, ohne Unterprozesse."""
-
-    def bestand(self, *, mesh: bool = False, tokens: bool = False) -> Bestand:
-        return Bestand(rechner="TESTHOST", zeit="2026-08-12T10:00:00Z", agenten=[_agent()])
-
-    def namen(self) -> Namenspool:
-        return Namenspool()
-
-    def verlauf(self, name: str, *, session_id: str = "", seit: str = "") -> list[object]:
-        return []
-
-    def bestandsverlauf(self, grenze: int = 0) -> Busbestand:
-        return Busbestand(rechner="TESTHOST", zeit="")
-
-
 @pytest.fixture
 def app(monkeypatch: pytest.MonkeyPatch) -> ChatterdomeApp:
-    gebaut = ChatterdomeApp(quelle=StilleQuelle())
+    gebaut = ChatterdomeApp(quelle=StilleQuelle([_agent()]))
     monkeypatch.setattr(gebaut, "_frage_disclaimer", lambda: None)
     return gebaut
 
@@ -138,7 +129,7 @@ class TestHinweisfenster:
 
             assert tabelle.tooltip is not None
             # Der Hinweis muss das Zeichen zeigen, nicht daran ersticken.
-            assert "[/usage-Screenshot]" in Text.from_markup(tabelle.tooltip).plain
+            assert "[/usage-Screenshot]" in str(tabelle.tooltip)
 
 
 class TestLog:
@@ -169,4 +160,4 @@ class TestNotizhinweis:
             )
 
             assert tabelle.tooltip is not None
-            assert "[/usage-Screenshot]" in Text.from_markup(tabelle.tooltip).plain
+            assert "[/usage-Screenshot]" in str(tabelle.tooltip)

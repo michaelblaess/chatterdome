@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import Any, ClassVar
 
 from rich.text import Text
@@ -15,17 +15,22 @@ from textual.widgets import DataTable
 from textual_widgets import SearchInputWithHistory, vim_navigation_bindings
 
 from chatterdome.i18n import format_datetime, t
-from chatterdome.kern.modelle import Agent, geteilte_namen, kennung
-from chatterdome.tui.schutz import klartext_oder_nichts
+from chatterdome.kern.modelle import Agent, gemeinsame_ordner, geteilte_namen, kennung
+from chatterdome.tui.schutz import woertlich_oder_nichts
 from chatterdome.tui.widgets.agenten_anzeige import (
     AMPEL_FARBE,
     BLINK_STIL,
+    GEFLAGGT,
+    GETEILTER_ORDNER,
+    WARTE_STIL,
     _alter,
     _aufgabe,
     _dauer,
     _tokens,
+    _wartetext,
 )
 from chatterdome.tui.widgets.agenten_kacheln import AgentenKacheln
+from chatterdome.tui.widgets.scrollstand import scrollstand_halten
 
 ORDNER_BREITE = 28
 """Ab hier wird der Pfad in der Tabelle gekuerzt."""
@@ -100,6 +105,46 @@ class AgentenDaten(DataTable[Any]):
         self.zell_hinweise: dict[tuple[int, int], str] = {}
         """(Zeile, Spalte) auf den vollen Text der gekuerzten Zelle."""
 
+    # -- Auswahl --------------------------------------------------------
+    #
+    # Ohne sichtbaren Cursor ist niemand ausgewaehlt: so sieht die Tabelle aus,
+    # wenn die gewaehlte Sitzung verschwunden ist. Textual bewegt einen
+    # verborgenen Cursor nicht, deshalb holt ihn die erste Bedienung zurueck.
+
+    def auswahl_zeigen(self) -> bool:
+        """Macht den Cursor wieder sichtbar.
+
+        :returns: Ob er vorher verborgen war.
+        """
+        if self.show_cursor:
+            return False
+        self.show_cursor = True
+        return True
+
+    def action_cursor_up(self) -> None:
+        if not self.auswahl_zeigen():
+            super().action_cursor_up()
+
+    def action_cursor_down(self) -> None:
+        if not self.auswahl_zeigen():
+            super().action_cursor_down()
+
+    def action_page_up(self) -> None:
+        self.auswahl_zeigen()
+        super().action_page_up()
+
+    def action_page_down(self) -> None:
+        self.auswahl_zeigen()
+        super().action_page_down()
+
+    def action_scroll_top(self) -> None:
+        self.auswahl_zeigen()
+        super().action_scroll_top()
+
+    def action_scroll_bottom(self) -> None:
+        self.auswahl_zeigen()
+        super().action_scroll_bottom()
+
     def watch_hover_coordinate(self, old: Coordinate, value: Coordinate) -> None:
         # super() ist Pflicht: die Basis zeichnet die verlassene und die neue
         # Zelle neu. Ohne den Aufruf bleibt die Hervorhebung stehen.
@@ -107,7 +152,7 @@ class AgentenDaten(DataTable[Any]):
         # Der Hinweis zeigt den vollen Prompt und den vollen Pfad, beides
         # Fremdtext - und ein Hinweisfenster ist ein Static, wertet Markup
         # also aus. Siehe schutz.py.
-        self.tooltip = klartext_oder_nichts(self.zell_hinweise.get((value.row, value.column)))
+        self.tooltip = woertlich_oder_nichts(self.zell_hinweise.get((value.row, value.column)))
 
     class RechtsKlick(Message):
         def __init__(self, tabelle: AgentenDaten, zeile: int, bei: tuple[int, int]) -> None:
@@ -134,6 +179,8 @@ class AgentenDaten(DataTable[Any]):
         zeile = event.style.meta.get("row", -1)
         if not isinstance(zeile, int) or zeile < 0:
             return  # Spaltenkopf traegt kein "row"
+        # Vor Textuals eigenem Handler, der laeuft danach und braucht den Cursor.
+        self.auswahl_zeigen()
 
         if event.button == 3:
             event.prevent_default()
@@ -214,6 +261,12 @@ class AgentenTabelle(Vertical):
 
         self._filter = ""
         self._sortiert_nach: int | None = 6  # Post - dort steht der Handlungsbedarf
+        self._sortwahl = False
+        """Ob der Anwender selbst sortiert hat. Dann gilt nur seine Reihenfolge."""
+        self._auswahl: Agent | None = None
+        """Wer gewaehlt ist oder es war, bis er verschwand."""
+        self._beobachtet: frozenset[str] = frozenset()
+        self._ordnergruppen: dict[str, list[str]] = {}
         self._absteigend = True
         self._kopf: list[str] = []
         self._spalten: list[Any] = []
@@ -285,13 +338,19 @@ class AgentenTabelle(Vertical):
 
     def uebernehmen(self, agenten: list[Agent]) -> None:
         """Ersetzt den Bestand und baut die Tabelle neu."""
-        vorher = self.markierter
         self._agenten = agenten
-        self._neu_aufbauen(merke=kennung(vorher) if vorher else "")
+        self._neu_aufbauen()
 
     def setze_filter(self, text: str) -> None:
         self._filter = text.strip().casefold()
         self._neu_aufbauen()
+        # Wer filtert, waehlt damit: der erste Treffer gilt, wenn der bisherige
+        # nicht dabei ist. Das ist Bedienung - anders als eine Abfrage, die den
+        # Gewaehlten verschwinden laesst.
+        if self._sichtbar and self.markierter is None:
+            self._cursor_auf(0)
+            self.query_one("#agenten-kacheln", AgentenKacheln).markiere(0)
+            self.post_message(self.Ausgewaehlt(self.markierter))
 
     def beschriftung(self, a: Agent) -> str:
         """Wie dieser Agent angeschrieben wird - qualifiziert, wenn noetig.
@@ -309,14 +368,72 @@ class AgentenTabelle(Vertical):
 
     @property
     def markierter(self) -> Agent | None:
-        """Der Agent unter dem Cursor, oder None."""
+        """Der gewaehlte Agent, oder None.
+
+        None auch bei gefuellter Tabelle: wenn der Gewaehlte verschwunden ist.
+        """
         tabelle = self.query_one("#agenten-daten", DataTable)
+        if not tabelle.show_cursor:
+            return None
         zeile = tabelle.cursor_row
         if 0 <= zeile < len(self._sichtbar):
             return self._sichtbar[zeile]
         return None
 
+    def fokussiere(self) -> None:
+        """Setzt den Fokus in die Ansicht, die gerade zu sehen ist."""
+        ziel = "#agenten-kacheln" if self._ansicht == ANSICHT_KACHELN else "#agenten-daten"
+        self.query_one(ziel).focus()
+
+    def waehle(self, agent: Agent) -> bool:
+        """Markiert genau diesen Agenten.
+
+        :returns: Falsch, wenn er nicht (mehr) zu sehen ist. Die Auswahl bleibt dann.
+        """
+        zeile = self._zeile_von(agent)
+        if zeile is None:
+            return False
+        self._cursor_auf(zeile)
+        return True
+
+    def naechster_wartender(self) -> Agent | None:
+        """Der naechste sichtbare Agent nach dem gewaehlten, der auf etwas wartet."""
+        tabelle = self.query_one("#agenten-daten", DataTable)
+        start = tabelle.cursor_row + 1 if tabelle.show_cursor else 0
+        reihe = [*self._sichtbar[start:], *self._sichtbar[:start]]
+        return next((a for a in reihe if a.wartet), None)
+
+    def beobachten(self, kennungen: Iterable[str]) -> None:
+        """Kennzeichnet, fuer wen ``Bescheid, wenn fertig`` eingeschaltet ist."""
+        self._beobachtet = frozenset(kennungen)
+        self._neu_aufbauen()
+
     # -- intern ---------------------------------------------------------
+
+    def _cursor_auf(self, zeile: int) -> None:
+        tabelle = self.query_one("#agenten-daten", DataTable)
+        if isinstance(tabelle, AgentenDaten):
+            tabelle.auswahl_zeigen()
+        tabelle.move_cursor(row=zeile)
+        self._auswahl = self._bei_zeile(zeile)
+
+    def _zeile_von(self, agent: Agent) -> int | None:
+        """Wo dieser Agent steht. Dieselbe Sitzung geht vor demselben Namen.
+
+        Zwei Prozesse koennen denselben Namen tragen, siehe ``eindeutig``. Und war
+        der Gewaehlte schon verschwunden, zaehlt nur noch die Sitzung: der Name
+        kann inzwischen einer anderen gehoeren.
+        """
+        gleiche = [i for i, a in enumerate(self._sichtbar) if kennung(a) == kennung(agent)]
+        for i in gleiche:
+            if agent.session_id and self._sichtbar[i].session_id == agent.session_id:
+                return i
+        verloren = not self.query_one("#agenten-daten", DataTable).show_cursor
+        return None if verloren or not gleiche else gleiche[0]
+
+    def _anzeigename(self, a: Agent) -> str:
+        flagge = f" {GEFLAGGT}" if kennung(a) in self._beobachtet else ""
+        return f"{self.beschriftung(a)}{flagge}"
 
     def _passt(self, a: Agent) -> bool:
         if not self._filter:
@@ -324,10 +441,9 @@ class AgentenTabelle(Vertical):
         heuhaufen = f"{a.name} {a.rechner} {a.cwd} {a.modell or ''}".casefold()
         return self._filter in heuhaufen
 
-    def _neu_aufbauen(self, merke: str = "") -> None:
+    def _neu_aufbauen(self) -> None:
         tabelle = self.query_one("#agenten-daten", DataTable)
-        markiert = self.markierter
-        gemerkt = merke or (kennung(markiert) if markiert else "")
+        self._ordnergruppen = gemeinsame_ordner(self._agenten)
 
         # Ueber ALLE Agenten, nicht nur die sichtbaren: filtert man auf einen
         # Rechner, waere der Name dort scheinbar eindeutig - und genau dann
@@ -342,20 +458,37 @@ class AgentenTabelle(Vertical):
                 # Tupel, sonst dreht reverse auch den Zweitschluessel um.
                 sichtbar.sort(key=lambda a: a.name.casefold())
                 sichtbar.sort(key=schluessel, reverse=self._absteigend)
+        if not self._sortwahl:
+            sichtbar.sort(key=lambda a: not a.wartet)
         self._sichtbar = sichtbar
 
-        tabelle.clear()
-        hinweise: dict[tuple[int, int], str] = {}
         vergeben: set[str] = set()
-        self._zeilen_schluessel = []
+        zeilen = {eindeutig(kennung(a), vergeben): self._zeile(a) for a in sichtbar}
+        gleich = [str(z.value) for z in self._zeilen_schluessel] == list(zeilen)
+        if gleich:
+            # Dieselben Zeilen in derselben Reihenfolge: nur die Zellen erneuern.
+            # Ein Neuaufbau setzte Cursor und Scrollstand bei jedem Takt zurueck.
+            for schluessel_wert, zellen in zeilen.items():
+                for spalte, zelle in zip(self._spalten, zellen, strict=True):
+                    if tabelle.get_cell(schluessel_wert, spalte) != zelle:
+                        tabelle.update_cell(schluessel_wert, spalte, zelle, update_width=True)
+        else:
+            with scrollstand_halten(tabelle):
+                tabelle.clear()
+                self._zeilen_schluessel = [
+                    tabelle.add_row(*zellen, key=k) for k, zellen in zeilen.items()
+                ]
+                self._auswahl_wiederfinden(tabelle)
+
+        hinweise: dict[tuple[int, int], str] = {}
         for zeile, a in enumerate(sichtbar):
-            self._zeilen_schluessel.append(
-                tabelle.add_row(*self._zeile(a), key=eindeutig(kennung(a), vergeben))
-            )
             # Nur wo wirklich gekuerzt wurde - sonst haengt an jeder Zelle ein
             # Hinweis, der dasselbe sagt wie die Zelle selbst.
-            if a.cwd and len(a.cwd) > ORDNER_BREITE:
-                hinweise[(zeile, self._ORDNER_SPALTE)] = a.cwd
+            geteilt = self._ordnergruppen.get(kennung(a), [])
+            if a.cwd and (geteilt or len(a.cwd) > ORDNER_BREITE):
+                hinweise[(zeile, self._ORDNER_SPALTE)] = a.cwd + (
+                    f"\n{t('tip.same_dir', namen=', '.join(geteilt))}" if geteilt else ""
+                )
             if a.aufgabe:
                 hinweise[(zeile, self._AUFGABEN_SPALTE)] = " ".join(a.aufgabe.split())
             if a.letzte_zeit:
@@ -364,15 +497,41 @@ class AgentenTabelle(Vertical):
         if isinstance(tabelle, AgentenDaten):
             tabelle.zell_hinweise = hinweise
 
-        if gemerkt:
-            for i, a in enumerate(sichtbar):
-                if kennung(a) == gemerkt:
-                    tabelle.move_cursor(row=i)
-                    break
+        if gleich:
+            self._auswahl_wiederfinden(tabelle)
         self.query_one("#agenten-kacheln", AgentenKacheln).zeigen(
-            sichtbar, self.beschriftung, tabelle.cursor_row
+            sichtbar, self._anzeigename, self._cursorzeile()
         )
         self.post_message(self.Ausgewaehlt(self.markierter))
+
+    def _cursorzeile(self) -> int:
+        """Die Zeile des Gewaehlten, -1 ohne Auswahl."""
+        tabelle = self.query_one("#agenten-daten", DataTable)
+        return tabelle.cursor_row if tabelle.show_cursor else -1
+
+    def _auswahl_wiederfinden(self, tabelle: DataTable[Any]) -> None:
+        """Stellt den Cursor auf den Gewaehlten - oder auf niemanden.
+
+        Bis zum 30.12.2026 sprang er auf die erste Zeile, wenn der Gewaehlte
+        fehlte. Der angefangene Auftrag blieb im Feld stehen und ging an den
+        Falschen.
+        """
+        if not self._sichtbar:
+            if self._auswahl is not None:
+                tabelle.show_cursor = False
+            return
+        if self._auswahl is None:
+            self._auswahl = self._bei_zeile(max(0, tabelle.cursor_row))
+            return
+        zeile = self._zeile_von(self._auswahl)
+        if zeile is None:
+            tabelle.show_cursor = False
+            return
+        tabelle.show_cursor = True
+        # move_cursor blaettert auch dann zum Cursor, wenn er schon dort steht.
+        if tabelle.cursor_row != zeile:
+            tabelle.move_cursor(row=zeile, scroll=False)
+        self._auswahl = self._sichtbar[zeile]
 
     def _zeile(self, a: Agent) -> list[Text]:
         # Lebt der Name auf mehreren Rechnern, steht er hier qualifiziert -
@@ -380,7 +539,7 @@ class AgentenTabelle(Vertical):
         # ("chatterdome send Petra@SENZA"). Der Rechner hat zwar eine eigene
         # Spalte, aber die beantwortet nicht die Frage, WIE man ihn anspricht.
         name = Text(
-            self.beschriftung(a) + (" *" if a.selbst else ""),
+            self._anzeigename(a) + (" *" if a.selbst else ""),
             style="bold" if a.selbst else "",
         )
         # Verwaist: laeuft, aber seit einem Tag ruehrt sich nichts. Die Ampel
@@ -399,7 +558,7 @@ class AgentenTabelle(Vertical):
             Text("●", style=AMPEL_FARBE[a.ampel]),
             name,
             Text(a.rechner, style="dim"),
-            Text(_aufgabe(a.aufgabe) if a.aufgabe else "-", style="" if a.aufgabe else "dim"),
+            self._aufgaben_zelle(a),
             alter,
             kontext,
             post,
@@ -407,9 +566,18 @@ class AgentenTabelle(Vertical):
             Text(_tokens(a.tokens), justify="right", style="dim"),
             Text(a.modell or "-", style="" if a.modell else "dim"),
             Text(a.version or "-", style="dim"),
-            Text(_ordner(a.cwd), style="dim"),
+            Text((f"{GETEILTER_ORDNER} " if kennung(a) in self._ordnergruppen else "")
+                 + _ordner(a.cwd), style="dim"),
             Text(a.letztes_tool or "-", style="dim"),
         ]
+
+    def _aufgaben_zelle(self, a: Agent) -> Text:
+        wartetext = _wartetext(a)
+        if not wartetext:
+            return Text(_aufgabe(a.aufgabe) if a.aufgabe else "-", style="" if a.aufgabe else "dim")
+        # Statt des Auftrags, nicht dahinter: die Spalte bleibt so breit wie sie
+        # ist, und der Auftrag steht im Hinweis unter der Maus.
+        return Text(f" {wartetext} ", style=WARTE_STIL)
 
     # -- Warnzellen und Blinken -----------------------------------------
 
@@ -484,6 +652,7 @@ class AgentenTabelle(Vertical):
             return
         if index not in self._SORTIER:
             return
+        self._sortwahl = True
         if index == self._sortiert_nach:
             self._absteigend = not self._absteigend
         else:
@@ -494,11 +663,14 @@ class AgentenTabelle(Vertical):
 
     def on_data_table_row_highlighted(self, _ereignis: DataTable.RowHighlighted) -> None:
         tabelle = self.query_one("#agenten-daten", DataTable)
+        if not tabelle.show_cursor:
+            return  # Vom Neuaufbau, nicht von einer Bedienung.
+        self._auswahl = self._bei_zeile(tabelle.cursor_row)
         self.query_one("#agenten-kacheln", AgentenKacheln).markiere(tabelle.cursor_row)
         self.post_message(self.Ausgewaehlt(self.markierter))
 
     def on_agenten_kacheln_gewaehlt(self, ereignis: AgentenKacheln.Gewaehlt) -> None:
-        self.query_one("#agenten-daten", DataTable).move_cursor(row=ereignis.index)
+        self._cursor_auf(ereignis.index)
 
     def on_agenten_kacheln_aufgerufen(self, ereignis: AgentenKacheln.Aufgerufen) -> None:
         agent = self._bei_zeile(ereignis.index)

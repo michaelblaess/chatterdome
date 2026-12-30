@@ -16,7 +16,7 @@ from textual.widgets import Static
 from chatterdome.i18n import format_datetime, format_time, t
 from chatterdome.kern.busansicht import Kennzahlen, alter_stunden, kennzahlen
 from chatterdome.kern.modelle import Auftrag, Busbestand
-from chatterdome.tui.schutz import klartext
+from chatterdome.tui.schutz import Vorlage
 
 ZUSTAND_FARBE = {
     "submitted": "#f1c40f",
@@ -59,6 +59,7 @@ class BusDetail(VerticalScroll):
         self._sichtbar: list[Auftrag] = []
         self._auftrag: Auftrag | None = None
         self._laeuft = False
+        self._vorlage = Vorlage()
 
     def compose(self) -> ComposeResult:
         yield Static(t("bus.loading"), id="bus-inhalt", markup=True)
@@ -87,6 +88,7 @@ class BusDetail(VerticalScroll):
 
     def _zeichnen(self) -> None:
         ziel = self.query_one("#bus-inhalt", Static)
+        self._vorlage = Vorlage()
         if self._laeuft and self._bestand is None:
             ziel.update(t("bus.loading"))
             return
@@ -94,9 +96,11 @@ class BusDetail(VerticalScroll):
             ziel.update(t("bus.no_data"))
             return
         if self._bestand.fehler:
-            ziel.update(f"[#e74c3c]{klartext(self._bestand.fehler)}[/]")
+            ziel.update(self._vorlage.inhalt(
+                f"[#e74c3c]{self._vorlage.fremd(self._bestand.fehler)}[/]"))
             return
-        ziel.update(self._einzeln() if self._auftrag else self._uebersicht())
+        ziel.update(self._vorlage.inhalt(
+            self._einzeln() if self._auftrag else self._uebersicht()))
         self.scroll_home(animate=False)
 
     def _uebersicht(self) -> str:
@@ -104,7 +108,7 @@ class BusDetail(VerticalScroll):
         assert bestand is not None
         k = kennzahlen(self._sichtbar)
         zeilen = [
-            f"[b]{t('bus.overview')}[/]  [dim]{klartext(bestand.rechner)}[/]",
+            f"[b]{t('bus.overview')}[/]  [dim]{self._vorlage.fremd(bestand.rechner)}[/]",
             "",
             *self._zahlenblock(k),
             "",
@@ -142,11 +146,11 @@ class BusDetail(VerticalScroll):
         ]
 
     def _aeltester(self, a: Auftrag) -> list[str]:
-        beteiligte = f"{klartext(a.von or '?')} → {klartext(a.an or '?')}"
+        beteiligte = f"{self._vorlage.fremd(a.von or '?')} → {self._vorlage.fremd(a.an or '?')}"
         return [
             f"[b]{t('bus.oldest')}[/]",
             f"  [dim]{format_datetime(a.erstellt)}[/]  {beteiligte}",
-            f"  {klartext(' '.join(a.text.split())[:70])}",
+            f"  {self._vorlage.fremd(' '.join(a.text.split())[:70])}",
             f"  [dim]{t('bus.age', dauer=_dauer(alter_stunden(a)))}[/]",
         ]
 
@@ -167,14 +171,14 @@ class BusDetail(VerticalScroll):
         assert a is not None
         farbe = ZUSTAND_FARBE.get(a.zustand, "dim")
         zeilen = [
-            f"[b]{klartext(a.von or '?')} → {klartext(a.an or '?')}[/]",
-            f"[dim]{format_datetime(a.erstellt)}  {klartext(a.topic or '-')}"
-            f"  {klartext(a.auftrag_id)}[/]",
+            f"[b]{self._vorlage.fremd(a.von or '?')} → {self._vorlage.fremd(a.an or '?')}[/]",
+            f"[dim]{format_datetime(a.erstellt)}  {self._vorlage.fremd(a.topic or '-')}"
+            f"  {self._vorlage.fremd(a.auftrag_id)}[/]",
             "",
             f"[{farbe}]{t(f'state.{a.zustand}') if a.zustand else '?'}[/]"
             f"   [dim]{t('bus.age', dauer=_dauer(alter_stunden(a)))}[/]",
             "",
-            klartext(a.text or "-"),
+            self._vorlage.fremd(a.text or "-"),
             "",
             *self._bindungszeile(a),
         ]
@@ -184,20 +188,21 @@ class BusDetail(VerticalScroll):
             for e in quittungen:
                 schluessel = QUITTUNG_SCHLUESSEL.get(int(e.status)) if e.status else None
                 bedeutung = t(schluessel) if schluessel else ""
-                kopf = f"  [dim]{format_time(e.ts)}[/]  {klartext(e.von or '?')}"
+                kopf = f"  [dim]{format_time(e.ts)}[/]  {self._vorlage.fremd(e.von or '?')}"
                 if e.status:
                     ton = ZUSTAND_FARBE.get(e.zustand, "dim")
-                    kopf += f"  [{ton}]{e.status} {klartext(bedeutung)}[/]"
+                    kopf += f"  [{ton}]{e.status} {bedeutung}[/]"
                 zeilen.append(kopf)
                 if e.notiz:
-                    zeilen.append(f"    {klartext(e.notiz)}")
+                    zeilen.append(f"    {self._vorlage.fremd(e.notiz)}")
         return "\n".join(zeilen)
 
     def _bindungszeile(self, a: Auftrag) -> list[str]:
         if a.an_session:
+            sitzung = self._vorlage.fremd(a.an_session[:8])
             return [
                 f"[b]{t('bus.binding')}[/]",
-                f"  [#2ecc71]{t('bus.binding.session', sitzung=a.an_session[:8])}[/]",
+                f"  [#2ecc71]{t('bus.binding.session', sitzung=sitzung)}[/]",
             ]
         if not a.bindung:
             return [
@@ -206,5 +211,5 @@ class BusDetail(VerticalScroll):
             ]
         return [
             f"[b]{t('bus.binding')}[/]",
-            f"  [#f1c40f]{t('bus.binding.name', name=klartext(a.an or '?'))}[/]",
+            f"  [#f1c40f]{t('bus.binding.name', name=self._vorlage.fremd(a.an or '?'))}[/]",
         ]

@@ -64,7 +64,7 @@ def _bus_datei() -> Path:
 
 
 class EinstellungenScreen(BaseSettingsScreen):  # type: ignore[misc]
-    """Mesh, Netzwerk, Namenspool und Datenbank."""
+    """Mesh, Namenspool, Terminal, Aktualisierung, Tastatur und Datenbank."""
 
     DEFAULT_CSS = """
     EinstellungenScreen .pool-block {
@@ -200,16 +200,6 @@ class EinstellungenScreen(BaseSettingsScreen):  # type: ignore[misc]
                     type="integer",
                 )
 
-        with TabPane(t("settings.tab_network"), id="tab-netzwerk"), VerticalScroll():
-            with Horizontal(classes="settings-row"):
-                yield Label(t("settings.proxy"))
-                yield Input(
-                    value=str(self._settings.get("proxy_url", "")),
-                    placeholder="http://proxy.example.com:8080",
-                    id="set-proxy",
-                )
-            yield Static(t("settings.proxy_hint"), classes="hint")
-
         with TabPane(t("settings.tab_pool"), id="tab-pool"), VerticalScroll():
             yield Static(t("settings.pool_hint"), classes="hint")
             if self._pools:
@@ -300,20 +290,13 @@ class EinstellungenScreen(BaseSettingsScreen):  # type: ignore[misc]
             yield Static(t("settings.keymap_custom_hint"), classes="hint")
 
         with TabPane(t("settings.tab_database"), id="tab-datenbank"), VerticalScroll():
-            yield Checkbox(
-                t("settings.show_ids"),
-                value=bool(self._settings.get("id_spalte", False)),
-                id="set-ids",
-            )
             yield Static(t("settings.db_hint"), classes="hint")
 
     def collect_app_settings(self, settings: dict[str, Any]) -> None:
         settings["nur_lokal"] = self.query_one("#set-nur-lokal", Checkbox).value
-        settings["id_spalte"] = self.query_one("#set-ids", Checkbox).value
         stil = self.query_one("#set-keymap-style", Select).value
         settings["keymap_style"] = stil if isinstance(stil, str) else ""
         settings["keymap_vim"] = self.query_one("#set-keymap-vim", Checkbox).value
-        settings["proxy_url"] = self.query_one("#set-proxy", Input).value.strip()
         settings["terminal_skript"] = self.query_one("#set-terminal-skript", Input).value.strip()
         settings["terminal_vorbereitung"] = self.query_one(
             "#set-terminal-vorbereitung", TextArea

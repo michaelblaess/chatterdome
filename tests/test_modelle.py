@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+from typing import Any
 
 from chatterdome.kern.modelle import (
     KONTEXT_ENG,
@@ -12,7 +13,11 @@ from chatterdome.kern.modelle import (
     Ampel,
     Bestand,
     Ereignis,
+    fertig_geworden,
+    gemeinsame_ordner,
     geteilte_namen,
+    kennung,
+    mit_letztem_stand,
 )
 
 
@@ -181,3 +186,71 @@ class TestAdressenEinesEreignisses:
         e = Ereignis(art="quittung", ts="")
         assert e.absender == "?"
         assert e.empfaenger == "?"
+
+
+def _bestand(*agenten: Agent, **werte: Any) -> Bestand:
+    return Bestand(**{"rechner": "HIER", "zeit": "", "agenten": list(agenten), **werte})
+
+
+class TestLetzterStand:
+    def test_ausgefallener_rechner_behaelt_seine_agenten_als_unerreichbar(self) -> None:
+        alt = _bestand(_agent(name="A"), _agent(name="B", rechner="DORT"))
+        neu = _bestand(_agent(name="A", status="busy"), ausgefallen={"DORT"}, fehler=["dort: weg"])
+        stand = mit_letztem_stand(neu, alt)
+        assert [(a.name, a.status, a.erreichbar) for a in stand.agenten] == [
+            ("A", "busy", True), ("B", "idle", False)]
+        assert (stand.fehler, stand.ausgefallen, stand.vollstaendig) == (
+            ["dort: weg"], {"DORT"}, True)
+
+    def test_unvollstaendiger_eigener_rechner_bleibt_erreichbar(self) -> None:
+        alt = _bestand(_agent(name="A"), _agent(name="B", rechner="DORT"))
+        neu = _bestand(_agent(name="C", rechner="DORT"), vollstaendig=False, ausgefallen={"HIER"})
+        stand = mit_letztem_stand(neu, alt)
+        assert [(a.name, a.erreichbar) for a in stand.agenten] == [("C", True), ("A", True)]
+
+    def test_gescheiterte_gesamtabfrage_ergaenzt_alle(self) -> None:
+        alt = _bestand(_agent(name="A"), _agent(name="B", rechner="DORT"))
+        stand = mit_letztem_stand(_bestand(vollstaendig=False, fehler=["x"]), alt)
+        assert [(a.name, a.erreichbar) for a in stand.agenten] == [("A", True), ("B", False)]
+        assert not stand.vollstaendig
+
+    def test_vollstaendiger_stand_ergaenzt_nichts(self) -> None:
+        neu = _bestand()
+        assert mit_letztem_stand(neu, _bestand(_agent())) is neu
+        assert mit_letztem_stand(neu, None) is neu
+
+
+class TestGemeinsameOrdner:
+    def test_windows_vergleicht_ohne_schreibweise_und_je_rechner(self) -> None:
+        a = _agent(name="A", cwd="C:\\Repos\\Eins", system="win32")
+        b = _agent(name="B", cwd="c:/repos/eins/", system="win32")
+        fern = _agent(name="C", cwd="C:/Repos/Eins", system="win32", rechner="DORT")
+        weg = _agent(name="D", cwd="C:/Repos/Eins", system="win32", erreichbar=False)
+        assert gemeinsame_ordner([a, b, fern, weg]) == {kennung(a): ["B"], kennung(b): ["A"]}
+
+    def test_linux_unterscheidet_gross_und_klein(self) -> None:
+        a = _agent(name="A", cwd="/srv/Eins", system="linux")
+        b = _agent(name="B", cwd="/srv/eins", system="linux")
+        assert gemeinsame_ordner([a, b]) == {}
+
+    def test_ohne_ordner_keine_gruppe(self) -> None:
+        assert gemeinsame_ordner([_agent(name="A"), _agent(name="B")]) == {}
+
+
+class TestFertigGeworden:
+    def test_nur_beobachtete_mit_wechsel(self) -> None:
+        alt = _bestand(_agent(name="A", status="busy"), _agent(name="B", status="waiting"),
+                       _agent(name="C", status="busy"), _agent(name="D"))
+        neu = _bestand(*(_agent(name=n) for n in "ABCD"))
+        beobachtet = {kennung(_agent(name=n)) for n in "ABD"}
+        assert [a.name for a in fertig_geworden(alt, neu, beobachtet)] == ["A", "B"]
+
+    def test_nichts_ohne_verlaesslichen_vergleich(self) -> None:
+        busy = _bestand(_agent(name="A", status="busy", session_id="s1"))
+        beobachtet = {kennung(_agent(name="A"))}
+        idle = _agent(name="A", session_id="s1")
+        assert fertig_geworden(busy, _bestand(idle, vollstaendig=False), beobachtet) == []
+        assert fertig_geworden(None, _bestand(idle), beobachtet) == []
+        # Derselbe Name, aber inzwischen eine andere Sitzung.
+        fremd = _bestand(_agent(name="A", session_id="s2"))
+        assert fertig_geworden(busy, fremd, beobachtet) == []

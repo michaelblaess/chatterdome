@@ -7,6 +7,8 @@ import dataclasses
 import sqlite3
 import threading
 import time
+from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -14,7 +16,10 @@ from textual import work
 from textual.app import App, ComposeResult
 from textual.containers import Horizontal, Vertical
 from textual.css.query import NoMatches
+from textual.notifications import SeverityLevel
+from textual.timer import Timer
 from textual.widgets import Button, Footer, Header, Input, TabbedContent, TabPane
+from textual.worker import get_current_worker
 from textual_themes import THEME_DISPLAY_NAMES, register_all
 from textual_widgets import (
     AboutScreen,
@@ -30,7 +35,7 @@ from textual_widgets import (
 
 from chatterdome import __author__, __version__, __year__, haftung
 from chatterdome.i18n import current_language, t
-from chatterdome.kern import absturz, umgebung
+from chatterdome.kern import absturz, meldung, umgebung
 from chatterdome.kern.debatte import Diskussion, als_markdown, hinweis_anhaengen
 from chatterdome.kern.diskussionsarchiv import Diskussionsarchiv
 from chatterdome.kern.einstellungen import Einstellungen
@@ -38,6 +43,7 @@ from chatterdome.kern.gedaechtnis import (
     Gedaechtnis,
     Notiz,
     Recallbericht,
+    gedaechtnis_orte,
     lade_gedaechtnis,
     uebernimm_recalls,
     zaehle_recalls,
@@ -49,6 +55,9 @@ from chatterdome.kern.modelle import (
     Bestand,
     Busbestand,
     Namenspool,
+    fertig_geworden,
+    kennung,
+    mit_letztem_stand,
     startzeit,
 )
 from chatterdome.kern.protokolle import Quelle
@@ -57,8 +66,9 @@ from chatterdome.kern.suche import Bilanz, Suchindex
 from chatterdome.kern.terminals import finde
 from chatterdome.kern.umgebung import rechnername
 from chatterdome.tui import keymap
-from chatterdome.tui.schutz import klartext
+from chatterdome.tui.schutz import klartext, woertlich
 from chatterdome.tui.starter import oeffne_ordner
+from chatterdome.tui.widgets.agenten_anzeige import _wartetext
 from chatterdome.tui.widgets.agenten_tabelle import AgentenTabelle
 from chatterdome.tui.widgets.bus_detail import BusDetail
 from chatterdome.tui.widgets.bus_tabelle import BusTabelle
@@ -96,6 +106,17 @@ das gilt auch ueber den Inbox-Socket. Der Auftrag endete deshalb jedes Mal mit
 einer Absage. Ausloesen kann /compact nur ein Mensch im Zielfenster.
 """
 
+RESERVIERT_VORGABE = ("Operator",)
+"""Gilt, bis der Namenspool gelesen ist - und weiter, wenn er nicht zu lesen war.
+
+Mit einer leeren Liste ging ein Rundruf auch an den Operator, obwohl der Haken
+dafuer aus war.
+"""
+
+STATISTIK_ALT_S = 60.0
+"""Ab diesem Alter rechnet der Reiter Kennzahlen beim Oeffnen neu. Ein Durchgang
+dauert Sekunden, deshalb nicht bei jedem Wechsel."""
+
 
 def _bus_datei() -> Path:
     """Pfad der Bus-Datenbank dieses Rechners."""
@@ -119,6 +140,11 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):  # 
 
     CSS_PATH = "app.tcss"
     TITLE = "Chatterdome"
+    # Textual deklariert beide als Instanzwert, ClassVar lehnt mypy deshalb ab.
+    HORIZONTAL_BREAKPOINTS = [(0, "-schmal"), (130, "-breit")]  # noqa: RUF012
+    VERTICAL_BREAKPOINTS = [  # noqa: RUF012
+        (0, "-sehr-niedrig"), (22, "-niedrig"), (30, "-mittel"), (40, "-hoch"),
+    ]
 
     # Keine Klassen-BINDINGS: die Belegung haengt am gewaehlten Stil, und der
     # steht erst fest, wenn die Einstellungen geladen sind. Siehe tui/keymap.py.
@@ -142,7 +168,15 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):  # 
         self._quelle: Quelle = quelle if quelle is not None else LokaleQuelle()
         self._bestand = Bestand(rechner="", zeit="")
         self._gewaehlt: Agent | None = None
-        self._stop_kandidat = ""
+        self._zeitgeber: list[Timer] = []
+        """Die Takte, gemerkt, damit ein neues Intervall sofort gilt."""
+        self._unterwegs: set[tuple[str, str]] = set()
+        """(Kennung, Text) der Auftraege, deren Ergebnis noch aussteht."""
+        self._wartend: set[tuple[str, str]] = set()
+        """(Kennung, Sitzung) der Wartenden, die schon gemeldet sind."""
+        self._beobachtet: dict[str, str] = {}
+        """Kennung auf Anzeigename: wer sich melden soll, wenn er fertig ist."""
+        self._beendet = False
         self._menue_ziel: Agent | None = None
         self._verlauf_blase: Blase | None = None
         """Die Blase, auf der das Verlaufsmenue geoeffnet wurde."""
@@ -157,7 +191,10 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):  # 
         self._bild_rechner = ""
         self._bild_pfad = ""
 
-        self._reserviert: list[str] = []
+        self._verlauf_fehler = ""
+        self._rundruf_entwurf = ""
+        """Text eines Rundrufs, der niemanden erreicht hat."""
+        self._reserviert: list[str] = list(RESERVIERT_VORGABE)
         """Namen aus dem Pool, die vorab vergeben sind - fuer den Rundruf."""
         self._diskussion_stopp: threading.Event | None = None
         """Gesetzt, solange eine Diskussion laeuft. Der Knopf haelt sie dann an."""
@@ -170,6 +207,8 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):  # 
 
         self._gedaechtnis: Gedaechtnis | None = None
         """Der Notizbestand. None, solange der Tab nie geoeffnet wurde."""
+        self._gedaechtnis_ort: Path | None = None
+        """Der in der Auswahl gewaehlte Bestand, None fuer die Vorgabe."""
 
         self._notiz: Notiz | None = None
 
@@ -179,12 +218,12 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):  # 
         self._auftrag: Auftrag | None = None
 
         self._statistik: Statistik | None = None
+        self._statistik_stand = 0.0
         self._suchindex = Suchindex()
         self._index_gebaut = False
         self._index_laeuft = False
         """Die Auswertung. None, solange der Tab nie geoeffnet wurde."""
 
-        self._neustart_kandidat: Agent | None = None
         self._gemeldete_systeme: dict[str, str] = {}
         self._start = time.monotonic()
         self._laeuft = False
@@ -273,12 +312,88 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):  # 
         for problem in self._keymap_ergebnis.problems:
             self._schreibe_log(f"[!] {problem.message}")
         self._theme_melden()
-        self.set_interval(self._takt, self._takt_abfrage)
+        self._takte_starten()
         self._fenstertitel_setzen()
-        self.set_interval(self._takt, self._fenstertitel_setzen)
+        if not self._einstellungen.laden().get("log_sichtbar", True):
+            self.query_one("#log", LogPanel).hide()
+        # Sonst liegt der Fokus auf dem Protokoll, und die Pfeiltasten tun nichts
+        # Erkennbares.
+        self.query_one("#agenten", AgentenTabelle).fokussiere()
         self.aktualisieren()
         self.namen_laden()
         self._frage_disclaimer()
+
+    def _merken(self, aenderungen: dict[str, Any]) -> None:
+        """Speichert Einstellungen und sagt, wenn das nicht ging oder etwas ersetzt wurde.
+
+        Jede Taste, die einen Zustand merkt, kommt hier vorbei. Eine gesperrte
+        Datei darf dabei nicht die Oberflaeche beenden.
+        """
+        try:
+            sicherung = self._einstellungen.speichern(aenderungen)
+        except OSError as fehler:
+            text = t("log.settings_failed", fehler=fehler)
+            self._schreibe_log(text, "error")
+            self.notify(text, severity="error")
+            return
+        if sicherung is not None:
+            text = t("log.settings_backup", pfad=sicherung)
+            self._schreibe_log(text, "warning")
+            self.notify(text, severity="warning", timeout=15)
+
+    def _takte_starten(self) -> None:
+        """Startet die Takte, beim Aendern des Intervalls von vorn."""
+        for zeitgeber in self._zeitgeber:
+            zeitgeber.stop()
+        self._zeitgeber = [
+            self.set_interval(self._takt, self._takt_abfrage),
+            self.set_interval(self._takt, self._fenstertitel_setzen),
+        ]
+
+    def on_unmount(self) -> None:
+        self._diskussion_abbrechen()
+
+    def notify(
+        self,
+        message: str,
+        *,
+        title: str = "",
+        severity: SeverityLevel = "information",
+        timeout: float | None = None,
+        markup: bool = False,
+    ) -> None:
+        """Wie in Textual, nur ohne Auszeichnungen.
+
+        Fast jede Meldung traegt einen Namen, einen Pfad oder eine Fehlerausgabe.
+        Textual liest sie sonst als Markup, und ``[/x]`` darin beendet die App.
+        """
+        super().notify(message, title=title, severity=severity, timeout=timeout, markup=markup)
+
+    # -- Verweise -------------------------------------------------------
+
+    def _verweis_nummer(self, ziel: str) -> int:
+        """Die Nummer eines Klick-Ziels, fuer dasselbe Ziel immer dieselbe.
+
+        Die Statuszeile und das Gedaechtnis zeichnen dauernd neu. Vorher bekam
+        jeder Durchgang eine neue Nummer, und das Verzeichnis wuchs ohne Ende.
+        """
+        verzeichnis: dict[int, str] = self._link_registry
+        for nummer, bekannt in verzeichnis.items():
+            if bekannt == ziel:
+                return nummer
+        self._link_counter += 1
+        neu: int = self._link_counter
+        self._link_registry[neu] = ziel
+        return neu
+
+    def link_markup(self, text: str, target: str) -> str:
+        """Wie im Mixin, aber ohne fuer dasselbe Ziel eine neue Nummer anzulegen."""
+        if not target:
+            return text
+        return f"[@click=app.open_link({self._verweis_nummer(target)})]{text}[/]"
+
+    def _oeffne_ziel(self, ziel: str) -> None:
+        self.action_open_link(str(self._verweis_nummer(ziel)))
 
     def _binding_texte(self) -> None:
         """Setzt Beschriftung und Tooltip der Bindings zur Laufzeit.
@@ -359,13 +474,18 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):  # 
         self.call_from_thread(self._bestand_uebernehmen, bestand, tokens)
 
     def _bestand_uebernehmen(self, bestand: Bestand, verbrauch: bool = False) -> None:
+        # Vor der ersten Abfrage gibt es keinen Stand, mit dem sich vergleichen laesst.
+        alt = self._bestand if self._bestand.zeit else None
+        # Eine gescheiterte Abfrage beweist nicht, dass jemand weg ist.
+        bestand = mit_letztem_stand(bestand, alt)
         self._bestand = bestand
         with contextlib.suppress(NoMatches):
-            self.query_one("#diskussion", DiskussionsPanel).agenten_setzen(bestand.agenten)
+            self.query_one("#diskussion", DiskussionsPanel).agenten_setzen(
+                bestand.agenten, bestand.rechner)
         # Den Wert MERKEN, nicht nur ein Sichtbar-Flag setzen: die naechste
         # Taktabfrage laeuft ohne --tokens und liefert wieder 0. Wer nur ein
         # Flag setzt, zeigt ab dann eine Null als waere sie gemessen.
-        if verbrauch:
+        if verbrauch and bestand.vollstaendig:
             self._verbrauch = bestand.tokens
         laufzeit = int((time.monotonic() - self._start) * 1000)
         self.query_one("#kopf", KopfPanel).uebernehmen(
@@ -373,6 +493,8 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):  # 
         )
         self.query_one("#agenten", AgentenTabelle).uebernehmen(bestand.agenten)
         self.query_one("#status", StatusZeile).uebernehmen(bestand, verbrauch=self._verbrauch)
+        self._wartende_melden(alt, bestand)
+        self._beobachtete_melden(alt, bestand)
 
         # Betriebssystem je Rechner einmalig ins Protokoll - dauerhaft in
         # der Tabelle waere es eine Spalte, die in jeder Zeile dasselbe sagt.
@@ -385,9 +507,96 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):  # 
         # wuerde sonst im Sekundentakt dieselbe Zeile schreiben und das
         # Protokoll unbrauchbar machen.
         if bestand.fehler != self._letzte_fehler:
-            for meldung in bestand.fehler:
-                self._schreibe_log(t("log.refresh_failed", fehler=meldung), "warning")
+            for grund in bestand.fehler:
+                self._schreibe_log(t("log.refresh_failed", fehler=grund), "warning")
             self._letzte_fehler = list(bestand.fehler)
+
+    # -- Wartende und Beobachtete ---------------------------------------
+
+    def _wartende_melden(self, alt: Bestand | None, neu: Bestand) -> None:
+        """Sagt einmal Bescheid, wenn eine Sitzung in den Wartezustand kommt."""
+        jetzt = {(kennung(a), a.session_id): a for a in neu.wartende}
+        if alt is not None:
+            tabelle = self.query_one("#agenten", AgentenTabelle)
+            for schluessel, agent in jetzt.items():
+                if schluessel in self._wartend:
+                    continue
+                text = f"{tabelle.beschriftung(agent)} {_wartetext(agent)}"
+                self.notify(text, severity="warning")
+                self._schreibe_log(text, "warning")
+        # Wer gerade nicht erreichbar ist, wartet vermutlich noch. Ohne das kaeme
+        # die Meldung nach jedem Aussetzer des Rechners noch einmal.
+        unbekannt = {(kennung(a), a.session_id) for a in neu.agenten if not a.erreichbar}
+        self._wartend = set(jetzt) | (self._wartend & unbekannt)
+
+    def _beobachtete_melden(self, alt: Bestand | None, neu: Bestand) -> None:
+        """Bescheid, wenn fertig - einmalig, danach ist die Beobachtung aus."""
+        if not self._beobachtet:
+            return
+        for agent in fertig_geworden(alt, neu, set(self._beobachtet)):
+            name = self._beobachtet.pop(kennung(agent))
+            text = t("watch.done", name=name)
+            self.notify(text)
+            self._schreibe_log(text, "success")
+            if not umgebung.demo():
+                self._aufs_handy(t("watch.title"), f"{agent.name}@{agent.rechner.upper()}")
+        if neu.vollstaendig:
+            da = {kennung(a) for a in neu.agenten}
+            eigener = f"{neu.rechner.upper()}/"
+            for weg in set(self._beobachtet) - da:
+                if self._nur_lokal and not weg.startswith(eigener):
+                    continue  # Ausgeblendet, nicht verschwunden.
+                self.notify(t("watch.gone", name=self._beobachtet.pop(weg)), severity="warning")
+        self.query_one("#agenten", AgentenTabelle).beobachten(self._beobachtet)
+
+    def _beobachten_umschalten(self, agent: Agent) -> None:
+        tabelle = self.query_one("#agenten", AgentenTabelle)
+        name = tabelle.beschriftung(agent)
+        if self._beobachtet.pop(kennung(agent), None) is None:
+            self._beobachtet[kennung(agent)] = name
+            self.notify(t("watch.on", name=name))
+        else:
+            self.notify(t("watch.off", name=name))
+        tabelle.beobachten(self._beobachtet)
+
+    @work(thread=True, group="meldung")
+    def _aufs_handy(self, titel: str, text: str) -> None:
+        fehler = meldung.melde(titel, text)
+        if fehler:
+            self.call_from_thread(
+                self._schreibe_log, t("log.push_failed", fehler=fehler), "warning")
+
+    def action_next_waiting(self) -> None:
+        """Springt zur naechsten Sitzung, die auf eine Entscheidung wartet."""
+        self._wechsle_reiter("tab-agenten")
+        tabelle = self.query_one("#agenten", AgentenTabelle)
+        ziel = tabelle.naechster_wartender()
+        if ziel is None and self._bestand.wartende:
+            # Der Filter verbirgt sie. Dann ist der Filter im Weg, nicht die Taste.
+            self.query_one("#agenten-filter", Input).value = ""
+            tabelle.setze_filter("")
+            ziel = tabelle.naechster_wartender()
+        if ziel is None:
+            self.notify(t("notify.none_waiting"))
+            return
+        self._waehle(ziel)
+        tabelle.fokussiere()
+
+    def _waehle(self, agent: Agent) -> bool:
+        """Macht genau diesen Agenten zum Empfaenger, sofort und nicht erst per Nachricht."""
+        if not self.query_one("#agenten", AgentenTabelle).waehle(agent):
+            self.notify(t("notify.agent_gone", name=agent.name), severity="warning")
+            return False
+        self._auswahl_uebernehmen(agent)
+        return True
+
+    def _wechsle_reiter(self, reiter: str) -> bool:
+        """:returns: Ob gewechselt wurde. Dann laedt ``TabActivated`` den Inhalt."""
+        bereiche = self.query_one("#bereiche", TabbedContent)
+        if bereiche.active == reiter:
+            return False
+        bereiche.active = reiter
+        return True
 
     # -- Gedaechtnis ----------------------------------------------------
 
@@ -400,20 +609,49 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):  # 
         Transkripte je nach Bestand deutlich laenger. Die Tabelle steht
         deshalb schon, bevor die Abrufe gezaehlt sind.
         """
-        bestand = lade_gedaechtnis(self._gedaechtnis_pfad())
-        self.call_from_thread(self._gedaechtnis_uebernehmen, bestand)
+        lauf = get_current_worker()
+        pfad = self._gedaechtnis_pfad()
+        orte = [(ort.name, str(ort.pfad)) for ort in gedaechtnis_orte()]
+        eigen = self._gedaechtnis_eigen()
+        if eigen:
+            orte = [(t("mem.place_setting", name=Path(eigen).name), eigen),
+                    *((name, ort) for name, ort in orte if Path(ort) != Path(eigen))]
+        bestand = lade_gedaechtnis(pfad)
+        # Ein Thread laesst sich nicht abbrechen: ist inzwischen ein anderer Bestand
+        # gewaehlt, darf dieser hier nicht mehr ankommen.
+        if lauf.is_cancelled:
+            return
+        self.call_from_thread(self._gedaechtnis_uebernehmen, bestand, orte)
         if not mit_abrufen or not bestand.notizen:
             return
         bericht = zaehle_recalls(Path.home() / ".claude" / "projects", bestand.alle_namen())
-        self.call_from_thread(self._abrufe_uebernehmen, bericht)
+        if not lauf.is_cancelled:
+            self.call_from_thread(self._abrufe_uebernehmen, bericht)
+
+    def _gedaechtnis_eigen(self) -> str:
+        """Der Ordner aus den Einstellungen, leer ohne Angabe."""
+        return str(self._einstellungen.laden().get("gedaechtnis_pfad", "")).strip()
 
     def _gedaechtnis_pfad(self) -> Path:
-        eigen = str(self._einstellungen.laden().get("gedaechtnis_pfad", "")).strip()
-        return Path(eigen) if eigen else Path.home() / ".claude" / "memory"
+        """Der angezeigte Bestand: Auswahl, dann Einstellung, dann was Claude Code benutzt."""
+        if self._gedaechtnis_ort is not None:
+            return self._gedaechtnis_ort
+        eigen = self._gedaechtnis_eigen()
+        return Path(eigen) if eigen else gedaechtnis_orte()[0].pfad
 
-    def _gedaechtnis_uebernehmen(self, bestand: Gedaechtnis) -> None:
+    def on_notizen_tabelle_ort_gewaehlt(self, ereignis: NotizenTabelle.OrtGewaehlt) -> None:
+        self._gedaechtnis_ort = Path(ereignis.pfad)
+        self._notiz = None
+        self.gedaechtnis_laden()
+
+    def _gedaechtnis_uebernehmen(
+        self, bestand: Gedaechtnis, orte: list[tuple[str, str]] | None = None
+    ) -> None:
         self._gedaechtnis = bestand
-        self.query_one("#notizen", NotizenTabelle).uebernehmen(bestand.notizen)
+        tabelle = self.query_one("#notizen", NotizenTabelle)
+        if orte is not None:
+            tabelle.orte_setzen(orte, str(bestand.verzeichnis))
+        tabelle.uebernehmen(bestand.notizen)
         detail = self.query_one("#gedaechtnis-detail", GedaechtnisDetail)
         detail.setze_bestand(bestand)
         detail.setze_laeuft(bool(bestand.notizen))
@@ -445,51 +683,51 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):  # 
         self.query_one("#gedaechtnis-detail", GedaechtnisDetail).setze_notiz(ereignis.notiz)
 
     def on_tabbed_content_tab_activated(self, ereignis: TabbedContent.TabActivated) -> None:
-        """Laedt einen Tab beim ersten Oeffnen.
+        """Laedt den Inhalt eines Reiters beim Oeffnen.
 
         Wer den Tab nie oeffnet, zahlt den Durchgang durch die Transkripte
-        auch nicht.
+        auch nicht. Bus und Suchindex sind in Millisekunden aufgefrischt und
+        kommen deshalb jedes Mal neu, die Kennzahlen erst nach einer Weile.
         """
         if ereignis.pane.id == "tab-gedaechtnis" and self._gedaechtnis is None:
             self.gedaechtnis_laden()
-        elif ereignis.pane.id == "tab-bus" and self._busbestand is None:
+        elif ereignis.pane.id == "tab-bus":
             self.bus_laden()
         elif ereignis.pane.id == "tab-suche":
             self.index_vorbereiten()
-        elif ereignis.pane.id == "tab-statistik" and self._statistik is None:
-            self.query_one("#statistik", StatistikDashboard).setze_laeuft(True)
-            self.statistik_laden()
+        elif ereignis.pane.id == "tab-statistik" and (
+            self._statistik is None or time.monotonic() - self._statistik_stand > STATISTIK_ALT_S
+        ):
+            self._statistik_neu()
         if ereignis.pane.id == "tab-diskussion":
             self._diskussionsarchiv_zeigen()
         self._statuszeile_fuer_reiter()
 
     def action_show_memory(self) -> None:
         """Zeigt den Gedaechtnis-Tab und liest den Bestand neu ein."""
-        self.query_one("#bereiche", TabbedContent).active = "tab-gedaechtnis"
-        self.gedaechtnis_laden()
+        # Beim ersten Oeffnen laedt schon der Wechsel.
+        if not self._wechsle_reiter("tab-gedaechtnis") or self._gedaechtnis is not None:
+            self.gedaechtnis_laden()
 
     # -- Volltextsuche --------------------------------------------------
 
     def action_show_search(self) -> None:
         """Zeigt den Suchreiter und setzt den Cursor gleich ins Eingabefeld."""
-        self.query_one("#bereiche", TabbedContent).active = "tab-suche"
-        self.index_vorbereiten()
+        if not self._wechsle_reiter("tab-suche"):
+            self.index_vorbereiten()
         self.query_one("#suche", SuchPanel).fokussiere()
 
     def index_vorbereiten(self) -> None:
-        """Startet den Aufbau genau einmal.
+        """Bringt den Index bei jedem Oeffnen des Reiters auf Stand.
 
-        Der Reiter hat zwei Wege hinein - das Tastenkuerzel und der Wechsel per
-        Maus. Der Wechsel loest ``TabActivated`` aus, das Kuerzel ebenfalls,
-        weil es den Reiter setzt. Ohne diesen Riegel liefen zwei Aufbauten
-        gleichzeitig.
+        Bis zum 30.12.2026 lief das einmal je Programmlauf, und was danach
+        geschrieben wurde, fand niemand. Ein Lauf ohne Aenderung dauert unter
+        einer Hundertstelsekunde.
 
-        Das ist NICHT die bekannte Falle "exclusive=True plus eigener Guard":
-        dort blockiert ein Merker den Nachfolger eines abgebrochenen Laufs.
-        Hier wird nie abgebrochen und nie wiederholt - der Index wird einmal
-        gebaut, danach steht ``_index_gebaut``.
+        Der Merker verhindert zwei Laeufe gleichzeitig. Er faellt in jedem
+        Ausgang wieder, auch nach einem Fehler.
         """
-        if self._index_gebaut or self._index_laeuft:
+        if self._index_laeuft:
             return
         self._index_laeuft = True
         self.index_bauen()
@@ -520,12 +758,21 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):  # 
         self._index_laeuft = False
 
     def _index_fertig(self, bilanz: Bilanz, dateien: int, stuecke: int) -> None:
+        erstmals = not self._index_gebaut
         self._index_gebaut = True
         self._index_laeuft = False
-        self.query_one("#suche", SuchPanel).zeige_bestand(bilanz, dateien, stuecke)
+        panel = self.query_one("#suche", SuchPanel)
+        neues = bool(bilanz.neu or bilanz.aktualisiert or bilanz.entfernt)
+        frage = panel.frage
+        if not frage.strip():
+            panel.zeige_bestand(bilanz, dateien, stuecke)
+        elif erstmals or neues:
+            # Waehrend des Aufbaus getippt oder schon gesucht: noch einmal fragen,
+            # sonst bleibt ein "0 Treffer" stehen, das nicht mehr stimmt.
+            panel.zeige(self._suchindex.suche(frage), frage)
         # Nur melden, wenn wirklich etwas passiert ist - ein Lauf ohne Aenderung
         # ist der Regelfall und gehoert nicht ins Protokoll.
-        if bilanz.neu or bilanz.aktualisiert or bilanz.entfernt:
+        if neues:
             self._schreibe_log(
                 t(
                     "log.index_done",
@@ -550,9 +797,7 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):  # 
         niemand muss einen Pfad abtippen. Geoeffnet wird ueber die Mechanik des
         ClickableLinksMixin, damit es nur EINE plattformabhaengige Stelle gibt.
         """
-        self._link_counter += 1
-        self._link_registry[self._link_counter] = str(ereignis.treffer.pfad)
-        self.action_open_link(str(self._link_counter))
+        self._oeffne_ziel(str(ereignis.treffer.pfad))
 
     # -- Message-Bus ----------------------------------------------------
 
@@ -590,8 +835,8 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):  # 
 
     def action_show_bus(self) -> None:
         """Zeigt den Bus-Tab und liest den Bestand neu ein."""
-        self.query_one("#bereiche", TabbedContent).active = "tab-bus"
-        self.bus_laden()
+        if not self._wechsle_reiter("tab-bus"):
+            self.bus_laden()
 
     # -- Statistik ------------------------------------------------------
 
@@ -618,6 +863,7 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):  # 
 
     def _statistik_uebernehmen(self, ergebnis: Statistik) -> None:
         self._statistik = ergebnis
+        self._statistik_stand = time.monotonic()
         self.query_one("#statistik", StatistikDashboard).setze_statistik(ergebnis)
         self._schreibe_log(
             t(
@@ -629,7 +875,13 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):  # 
 
     def action_show_stats(self) -> None:
         """Zeigt den Statistik-Tab und rechnet neu."""
-        self.query_one("#bereiche", TabbedContent).active = "tab-statistik"
+        if not self._wechsle_reiter("tab-statistik") or self._statistik is not None:
+            self._statistik_neu()
+
+    def _statistik_neu(self) -> None:
+        # Sofort als frisch vormerken, sonst rechnet der Reiterwechsel, der auf
+        # die Taste folgt, ein zweites Mal.
+        self._statistik_stand = time.monotonic()
         self.query_one("#statistik", StatistikDashboard).setze_laeuft(True)
         self.statistik_laden()
 
@@ -645,6 +897,10 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):  # 
         self.call_from_thread(self._namen_uebernehmen, pool)
 
     def _namen_uebernehmen(self, pool: Namenspool) -> None:
+        if pool.fehler:
+            # Der letzte Stand bleibt. Null freie Namen waere eine falsche Zahl.
+            self._schreibe_log(t("log.names_failed", fehler=pool.fehler), "warning")
+            return
         self._reserviert = list(pool.reserviert)
         self.query_one("#kopf", KopfPanel).namen_setzen(pool.motiv, len(pool.frei))
 
@@ -654,10 +910,11 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):  # 
         # ging hier nur der Name hinaus, und unter "Charlene" standen Auftraege
         # vom 31.07. an eine Sitzung, die es seit Wochen nicht mehr gab.
         seit = startzeit(self._bestand.zeit, agent.laufzeit_ms)
-        auftraege = self._quelle.verlauf(agent.name, session_id=agent.session_id, seit=seit)
-        self.call_from_thread(self._verlauf_zeigen, agent, auftraege)
+        auftraege, fehler = self._quelle.verlauf_mit_fehler(
+            agent.name, session_id=agent.session_id, seit=seit)
+        self.call_from_thread(self._verlauf_zeigen, agent, auftraege, fehler)
 
-    def _verlauf_zeigen(self, agent: Agent, auftraege: list[Any]) -> None:
+    def _verlauf_zeigen(self, agent: Agent, auftraege: list[Any], fehler: str = "") -> None:
         # Die Sperre prueft Name, Rechner UND Sitzung. Bis zum 09.08.2026 hiess
         # es hier nur "!= name", und beim Sprung von Petra@SENZA auf
         # Petra@RAINBOW blieb der Verlauf des einen neben der Zeile des anderen
@@ -671,12 +928,21 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):  # 
         ):
             return  # Auswahl hat sich waehrenddessen geaendert
         titel = self.query_one("#agenten", AgentenTabelle).beschriftung(gewaehlt)
-        self.query_one("#verlauf", VerlaufPanel).zeigen(titel, auftraege)
+        self.query_one("#verlauf", VerlaufPanel).zeigen(titel, auftraege, fehler)
+        # Der Verlauf kommt im Takt - gemeldet wird nur, wenn sich etwas aendert.
+        if fehler and fehler != self._verlauf_fehler:
+            self._schreibe_log(t("log.history_failed", name=titel, fehler=fehler), "warning")
+        self._verlauf_fehler = fehler
 
     # -- Ereignisse -----------------------------------------------------
 
     def on_agenten_tabelle_ausgewaehlt(self, ereignis: AgentenTabelle.Ausgewaehlt) -> None:
-        self._gewaehlt = ereignis.agent
+        self._auswahl_uebernehmen(ereignis.agent)
+
+    def _auswahl_uebernehmen(self, agent: Agent | None) -> None:
+        """Stellt Eingabefeld und Verlauf auf den Gewaehlten ein, oder auf niemanden."""
+        vorher = self._gewaehlt
+        self._gewaehlt = agent
         try:
             eingabe = self.query_one("#eingabe", Input)
             knopf = self.query_one("#senden", Button)
@@ -685,18 +951,23 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):  # 
             # Bildschirm schon abgebaut ist - belegt in der CI (windows-latest,
             # Python 3.12) am 15.09.2026. Dann gibt es nichts mehr zu fuellen.
             return
-        agent = ereignis.agent
 
         # An die eigene Sitzung wird nichts gesendet: der Auftrag laege im
         # Eingang genau der Sitzung, die ihn gerade abschickt. Der Verlauf
         # bleibt trotzdem sichtbar, er ist ja der eigene.
-        gesperrt = agent is None or agent.selbst
+        #
+        # Ist der Gewaehlte verschwunden, bleibt ein angefangener Text stehen und
+        # das Feld offen. Gesperrt verloere es den Fokus, und die naechsten
+        # Buchstaben waeren Tastenbefehle - "n" startete einen Agenten.
+        gesperrt = agent.selbst if agent is not None else not (eingabe.value or eingabe.has_focus)
         self.query_one("#eingabe-zeile", ClearableInput).set_disabled(gesperrt)
         knopf.disabled = gesperrt
 
         if agent is None:
             eingabe.placeholder = t("chat.placeholder_none")
-            self.query_one("#verlauf", VerlaufPanel).leeren(t("chat.none_selected"))
+            eingabe.border_title = woertlich(t("chat.to_nobody")) if not gesperrt else ""
+            if vorher is not None:
+                self.query_one("#verlauf", VerlaufPanel).leeren(t("chat.none_selected"))
         else:
             # Beschriftung statt blossem Namen: bei zwei gleichnamigen Agenten
             # steht hier "Petra@SENZA", sonst saehe das Feld fuer beide gleich
@@ -706,6 +977,11 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):  # 
                 t("chat.placeholder_self")
                 if agent.selbst
                 else t("chat.placeholder", name=beschriftung)
+            )
+            # Im Rahmen des Felds: der Platzhalter verschwindet beim ersten Buchstaben,
+            # und genau dann muss man noch sehen, an wen es geht.
+            eingabe.border_title = (
+                "" if agent.selbst else woertlich(t("chat.to", name=beschriftung))
             )
             self.verlauf_laden(agent)
         self.refresh_bindings()
@@ -723,6 +999,11 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):  # 
         eingabe = self.query_one("#eingabe", Input)
         if eingabe.disabled:
             self.notify(t("notify.select_agent"), severity="warning")
+            return
+        entwurf = eingabe.value.strip()
+        if entwurf and entwurf not in {t(f"quick.{s}_text") for s in SCHNELLBEFEHLE}:
+            self.notify(t("notify.draft_kept"), severity="warning")
+            self.set_focus(eingabe)
             return
         eingabe.value = t(f"quick.{schluessel}_text")
         self.set_focus(eingabe)
@@ -742,7 +1023,7 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):  # 
         agent = self._menue_ziel
         if aktion is None or agent is None:
             return
-        if aktion == "senden":
+        if aktion == "senden" and self._waehle(agent):
             self.set_focus(self.query_one("#eingabe", Input))
         elif aktion == "kopieren":
             self._angaben_kopieren(agent)
@@ -764,6 +1045,10 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):  # 
                 "ordner", _nur_hier(t("menu.open_dir"), hier), enabled=hier and bool(agent.cwd)
             ),
             ContextMenuItem("neu_laden", t("menu.reload")),
+            ContextMenuItem(
+                "beobachten",
+                t("menu.watch_off") if kennung(agent) in self._beobachtet else t("menu.watch_on"),
+            ),
             ContextMenuItem.separator(),
             ContextMenuItem("bild", t("menu.screenshot")),
             ContextMenuItem("nur_host", t("menu.filter_host")),
@@ -784,9 +1069,13 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):  # 
         if auswahl == "details":
             self._detail_zeigen(agent)
         elif auswahl == "senden":
-            self.set_focus(self.query_one("#eingabe", Input))
+            if self._waehle(agent):
+                self.set_focus(self.query_one("#eingabe", Input))
         elif auswahl == "report":
-            self._schnellbefehl("status")
+            if self._waehle(agent):
+                self._schnellbefehl("status")
+        elif auswahl == "beobachten":
+            self._beobachten_umschalten(agent)
         elif auswahl == "kopiere_name":
             self._in_zwischenablage(agent.name)
         elif auswahl == "kopiere_id":
@@ -794,7 +1083,7 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):  # 
         elif auswahl == "ordner":
             self._ordner_oeffnen(agent)
         elif auswahl == "neu_laden":
-            self.verlauf_laden(agent)
+            self._waehle(agent)
         elif auswahl == "bild":
             self._bild_holen(agent.rechner)
         elif auswahl == "nur_host":
@@ -802,9 +1091,9 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):  # 
         elif auswahl == "update":
             self._update_starten(agent.rechner)
         elif auswahl == "neustart":
-            self.action_restart_agent()
+            self._neustart_fragen(agent)
         elif auswahl == "stop":
-            self.action_stop_agent()
+            self._stop_fragen(agent)
 
     def _in_zwischenablage(self, text: str) -> None:
         if not text:
@@ -888,20 +1177,22 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):  # 
         except OSError as fehler:
             # markup=False: der Pfad ist Fremdtext, eine eckige Klammer darin
             # wuerde rich als Auszeichnung lesen.
-            self.notify(str(fehler), severity="error", markup=False)
+            self.notify(str(fehler), severity="error")
             return
         self._letzter_speicherort = str(ziel.parent)
-        self.notify(t("notify.saved", pfad=str(ziel)), markup=False)
+        self.notify(t("notify.saved", pfad=str(ziel)))
 
     def _angaben_kopieren(self, agent: Agent) -> None:
         zeilen = [
             f"{agent.name} ({agent.rechner})",
-            f"Status: {agent.status}",
-            f"Modell: {agent.modell or '-'}   Claude: {agent.version or '-'}",
-            f"System: {agent.system or '-'}",
-            f"Ordner: {agent.cwd or '-'}",
-            f"Kontext: {agent.kontext}   Tokens: {agent.tokens}",
-            f"Sitzung: {agent.session_id or '-'}",
+            f"{t('col.state')}: {agent.status}",
+            f"{t('detail.model')}: {agent.modell or '-'}",
+            f"{t('detail.claude')}: {agent.version or '-'}",
+            f"{t('detail.system')}: {agent.system or '-'}",
+            f"{t('detail.dir')}: {agent.cwd or '-'}",
+            f"{t('detail.context')}: {agent.kontext}",
+            f"{t('detail.tokens')}: {agent.tokens}",
+            f"{t('detail.session_id')}: {agent.session_id or '-'}",
         ]
         self._in_zwischenablage("\n".join(zeilen))
 
@@ -942,23 +1233,38 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):  # 
         if not text:
             self.notify(t("notify.no_text"), severity="warning")
             return
-        self._auftrag_ablegen(self._gewaehlt.name, text, self._gewaehlt.rechner)
-        eingabe.value = ""
+        # Der Text bleibt stehen, bis er angekommen ist. Ein zweites Enter in der
+        # Zwischenzeit darf ihn nicht doppelt schicken.
+        ziel = self._gewaehlt
+        if (kennung(ziel), text) in self._unterwegs:
+            return
+        self._unterwegs.add((kennung(ziel), text))
+        self._auftrag_ablegen(ziel, text)
 
     @work(thread=True, group="senden")
-    def _auftrag_ablegen(self, name: str, text: str, host: str) -> None:
+    def _auftrag_ablegen(self, ziel: Agent, text: str) -> None:
         # Rechner UND Absender mitgeben: der Rechner spart dem Bus die
         # Mesh-Suche, der Absender ist noetig, weil diese Oberflaeche keine
         # Claude-Sitzung ist - ohne ihn stand in jedem Auftrag "unbekannt".
-        fehler = self._quelle.senden(name, text, quittung=True, host=host, von=ABSENDER)
-        self.call_from_thread(self._senden_fertig, name, fehler)
+        fehler = self._quelle.senden(
+            ziel.name, text, quittung=True, host=ziel.rechner, von=ABSENDER)
+        self.call_from_thread(self._senden_fertig, ziel, text, fehler)
 
-    def _senden_fertig(self, name: str, fehler: str) -> None:
+    def _senden_fertig(self, ziel: Agent, text: str, fehler: str) -> None:
+        name = ziel.name
+        self._unterwegs.discard((kennung(ziel), text))
         if fehler:
             self._schreibe_log(t("log.send_failed", name=name, fehler=fehler), "error")
-            self.notify(fehler, severity="error", markup=False)
+            self.notify(fehler, severity="error")
             return
         self._schreibe_log(t("log.sent", name=name), "success")
+        # Nur leeren, was abgeschickt wurde - nicht, was seitdem getippt ist.
+        eingabe = self.query_one("#eingabe", Input)
+        gewaehlt = self._gewaehlt
+        if eingabe.value.strip() == text and (
+            gewaehlt is None or kennung(gewaehlt) == kennung(ziel)
+        ):
+            eingabe.value = ""
         # Den Agenten laden, nicht seinen Namen: der Verlauf haengt an der
         # Sitzung. Hier stand bis zum 16.09.2026 der Name, und der Worker
         # starb mit AttributeError, sobald ein Auftrag abgelegt war.
@@ -1022,7 +1328,7 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):  # 
             self.notify(t("broadcast.nobody"), severity="warning")
             return
         self.push_screen(
-            RundrufScreen(self._bestand.agenten, self._reserviert),
+            RundrufScreen(self._bestand.agenten, self._reserviert, self._rundruf_entwurf),
             callback=self._rundruf_abgeschickt,
         )
 
@@ -1047,13 +1353,17 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):  # 
             meldung = self._quelle.senden(name, text, quittung=True, host=rechner, von=ABSENDER)
             if meldung:
                 fehler.append(f"{name}@{rechner.upper()}: {meldung}")
-        self.call_from_thread(self._rundruf_fertig, len(ziele), fehler)
+        self.call_from_thread(self._rundruf_fertig, text, len(ziele), fehler)
 
-    def _rundruf_fertig(self, anzahl: int, fehler: list[str]) -> None:
+    def _rundruf_fertig(self, text: str, anzahl: int, fehler: list[str]) -> None:
         geglueckt = anzahl - len(fehler)
-        self._schreibe_log(t("log.broadcast", anzahl=geglueckt, gesamt=anzahl), "success")
-        for meldung in fehler:
-            self._schreibe_log(t("log.send_failed", name="", fehler=meldung), "error")
+        # Kam er bei niemandem an, steht der Text beim naechsten Oeffnen wieder da.
+        # Bei einem Teil nicht: ein zweiter Rundruf ginge auch an die anderen.
+        self._rundruf_entwurf = "" if geglueckt else text
+        stufe = "success" if not fehler else "warning" if geglueckt else "error"
+        self._schreibe_log(t("log.broadcast", anzahl=geglueckt, gesamt=anzahl), stufe)
+        for grund in fehler:
+            self._schreibe_log(t("log.send_failed", name="", fehler=grund), "error")
         if fehler:
             self.notify(t("broadcast.partly", anzahl=geglueckt, gesamt=anzahl), severity="warning")
         self.aktualisieren()
@@ -1076,6 +1386,16 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):  # 
         self._diskussion_ausfuehren(auftrag, self._diskussion_stopp)
 
     def on_diskussions_panel_anhalten(self, _ereignis: DiskussionsPanel.Anhalten) -> None:
+        if self._diskussion_stopp is not None:
+            self._diskussion_stopp.set()
+
+    def _diskussion_abbrechen(self) -> None:
+        """Beim Beenden: der Ablauf soll aufhoeren, statt den Prozess offen zu halten.
+
+        Textual wartet am Ende auf laufende Threads. Der Moderator sieht das Zeichen
+        beim naechsten Blick auf eine Antwort, schliesst seine Fenster und sichert.
+        """
+        self._beendet = True
         if self._diskussion_stopp is not None:
             self._diskussion_stopp.set()
 
@@ -1105,12 +1425,30 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):  # 
         diskussion.ende = ""
         diskussion.zusammenfassung = ""
         hinweis_anhaengen(diskussion, ereignis.hinweis)
-        laufend = {a.name.lower() for a in self._bestand.agenten if not a.selbst}
-        wieder = [x for x in diskussion.teilnehmer if x.name.lower() not in laufend]
+        # Name UND Rechner: eine Petra auf einem anderen Rechner ist eine andere.
+        eigener = self._bestand.rechner.upper()
+        laufend = {
+            (a.name.lower(), a.rechner.upper())
+            for a in self._bestand.agenten if a.erreichbar and not a.selbst
+        }
+        wieder = [
+            x for x in diskussion.teilnehmer
+            if (x.name.lower(), x.rechner.upper() or eigener) not in laufend
+        ]
+        fern = [f"{x.name}@{x.rechner.upper()}" for x in wieder
+                if x.rechner and x.rechner.upper() != eigener]
+        if fern:
+            # Ein Fenster geht nur hier auf. Ohne die Absage wartete jede Runde die
+            # volle Frist auf jemanden, der nicht da ist.
+            self.notify(t("discussion.remote_gone", namen=", ".join(fern)), severity="warning")
+            return
+        if self._diskussion_stopp is not None:
+            return
         self._diskussion_starten(DiskussionsAuftrag(
             diskussion=diskussion, ohne_kontext=diskussion.ohne_kontext,
             wiederbeleben=wieder, protokoll=protokoll or ereignis.protokoll,
         ))
+        self.query_one("#diskussion", DiskussionsPanel).fortsetzen_angenommen()
 
     def on_diskussions_panel_archiv_menue(self, ereignis: DiskussionsPanel.ArchivMenue) -> None:
         """Kontextmenue einer gespeicherten Diskussion."""
@@ -1150,9 +1488,7 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):  # 
         elif auswahl == "vorlage":
             panel.vorlage(diskussion)
         elif auswahl == "protokoll":
-            self._link_counter += 1
-            self._link_registry[self._link_counter] = protokoll
-            self.action_open_link(str(self._link_counter))
+            self._oeffne_ziel(protokoll)
         elif auswahl == "pfad":
             self._in_zwischenablage(protokoll)
         elif auswahl == "loeschen":
@@ -1162,6 +1498,7 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):  # 
                 BestaetigungScreen(
                     titel=t("discussion.delete_title"),
                     text=t("discussion.delete_text", thema=diskussion.thema[:80]),
+                    aktion=t("confirm.btn_delete"),
                 ),
                 callback=self._archiv_loeschen_bestaetigt,
             )
@@ -1206,9 +1543,7 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):  # 
         elif auswahl == "exportieren":
             self._markdown_speichern(als_markdown(diskussion), f"diskussion-{marke}.md")
         elif auswahl == "protokoll" and panel.protokoll:
-            self._link_counter += 1
-            self._link_registry[self._link_counter] = panel.protokoll
-            self.action_open_link(str(self._link_counter))
+            self._oeffne_ziel(panel.protokoll)
 
     def _markdown_speichern(self, text: str, vorschlag: str) -> None:
         """Fragt nach einem Ziel und schreibt den Text als Markdown dorthin."""
@@ -1220,10 +1555,10 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):  # 
             try:
                 ziel.write_text(text, encoding="utf-8", newline="\n")
             except OSError as fehler:
-                self.notify(str(fehler), severity="error", markup=False)
+                self.notify(str(fehler), severity="error")
                 return
             self._letzter_speicherort = str(ziel.parent)
-            self.notify(t("notify.saved", pfad=str(ziel)), markup=False)
+            self.notify(t("notify.saved", pfad=str(ziel)))
 
         self.push_screen(
             FileSave(
@@ -1263,9 +1598,8 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):  # 
         posten, protokoll = kennzahlen
         link = None
         if protokoll:
-            self._link_counter += 1
-            self._link_registry[self._link_counter] = protokoll
-            link = (protokoll_name(protokoll), f"app.open_link({self._link_counter})")
+            link = (protokoll_name(protokoll),
+                    f"app.open_link({self._verweis_nummer(protokoll)})")
         status.diskussion_zeigen(posten, link)
 
     def _diskussionsarchiv_zeigen(self) -> None:
@@ -1292,7 +1626,18 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):  # 
         def melden(text: str) -> None:
             if text == debatte_ablauf.ZUSAMMENFASSUNG_LAEUFT:
                 text = t("discussion.summary_pending")
-            self.call_from_thread(panel.meldung, text)
+            zeige(panel.meldung, text)
+
+        def zeige(anzeige: Callable[..., None], *werte: Any) -> None:
+            # Nach dem Beenden gibt es nichts mehr anzuzeigen, der Ablauf raeumt
+            # trotzdem noch auf und meldet dabei.
+            if self._beendet:
+                return
+            try:
+                self.call_from_thread(anzeige, *werte)
+            except Exception:
+                if not self._beendet:
+                    raise
 
         try:
             ergebnis = ablauf.ausfuehren(
@@ -1300,20 +1645,34 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):  # 
                 ohne_eigenen_kontext=auftrag.ohne_kontext,
                 wiederbeleben=auftrag.wiederbeleben,
                 melden=melden,
-                beim_beitrag=lambda b: self.call_from_thread(panel.beitrag, b),
-                beim_wort=lambda r, runde: self.call_from_thread(panel.redner, r.name, runde),
-                beim_start=lambda d: self.call_from_thread(panel.teilnehmer_bekannt, d),
-                beim_verbrauch=lambda v: self.call_from_thread(panel.verbrauch, v),
-                beim_vorbereiten=lambda ts: self.call_from_thread(panel.vorbereitung_beginnt, ts),
+                beim_beitrag=lambda b: zeige(panel.beitrag, b),
+                beim_wort=lambda r, runde: zeige(panel.redner, r.name, runde),
+                beim_start=lambda d: zeige(panel.teilnehmer_bekannt, d),
+                beim_verbrauch=lambda v: zeige(panel.verbrauch, v),
+                beim_vorbereiten=lambda ts: zeige(panel.vorbereitung_beginnt, ts),
                 stopp=stopp,
                 quelle=(self._quelle if isinstance(self._quelle, LokaleQuelle) or umgebung.demo()
                         else None),
                 archiv=self._archiv,
                 protokoll=Path(auftrag.protokoll) if auftrag.protokoll else None,
             )
-        finally:
-            self.call_from_thread(self._diskussion_vorbei)
-        self.call_from_thread(self._diskussion_fertig, ergebnis)
+        except Exception as fehler:
+            # Nicht weiterreichen: das beendete die Oberflaeche. Der Reiter blieb
+            # vorher auf "laeuft" stehen, ohne Weg zurueck.
+            with contextlib.suppress(Exception):
+                absturz.absturz(fehler)
+            zeige(self._diskussion_vorbei)
+            zeige(self._diskussion_gescheitert, auftrag.diskussion,
+                  f"{type(fehler).__name__}: {fehler}")
+            return
+        zeige(self._diskussion_vorbei)
+        zeige(self._diskussion_fertig, ergebnis)
+
+    def _diskussion_gescheitert(self, diskussion: Diskussion, grund: str) -> None:
+        self._diskussionsarchiv_zeigen()
+        self._schreibe_log(t("log.discussion_failed", grund=grund), "error")
+        self.notify(grund, severity="error")
+        self.query_one("#diskussion", DiskussionsPanel).fertig(diskussion, grund, "")
 
     def _diskussion_vorbei(self) -> None:
         self._diskussion_stopp = None
@@ -1328,7 +1687,9 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):  # 
         beitrag = hinweis_anhaengen(diskussion, ereignis.text)
         if beitrag is None:
             return
-        self.query_one("#diskussion", DiskussionsPanel).beitrag(beitrag)
+        panel = self.query_one("#diskussion", DiskussionsPanel)
+        panel.zuruf_angenommen()
+        panel.beitrag(beitrag)
         self._schreibe_log(t("log.discussion_shout", text=beitrag.text[:80]))
 
     def _diskussion_fertig(self, ergebnis: Any) -> None:
@@ -1336,9 +1697,13 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):  # 
         diskussion = ergebnis.diskussion
         self._diskussionsarchiv_zeigen()
         if ergebnis.fehler:
-            self._schreibe_log(t("log.discussion_failed", grund=ergebnis.fehler), "error")
-            self.notify(ergebnis.fehler, severity="error", markup=False)
-            panel.fertig(diskussion, ergebnis.fehler, "")
+            # Brach es mittendrin ab, gibt es trotzdem ein Protokoll.
+            pfad = str(ergebnis.protokoll) if ergebnis.protokoll else ""
+            self._schreibe_log(
+                t("log.discussion_aborted", grund=ergebnis.fehler, pfad=pfad) if pfad
+                else t("log.discussion_failed", grund=ergebnis.fehler), "error")
+            self.notify(ergebnis.fehler, severity="error")
+            panel.fertig(diskussion, ergebnis.fehler, pfad)
             return
         pfad = str(ergebnis.protokoll)
         panel.fertig(diskussion, diskussion.ende, pfad)
@@ -1355,13 +1720,20 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):  # 
         ``--resume`` bleibt dabei das Gespraech erhalten, und weil die
         Sitzungskennung dieselbe bleibt, auch der Name.
         """
+        if self._gewaehlt is None:
+            self.notify(t("notify.select_agent"), severity="warning")
+            return
+        self._neustart_fragen(self._gewaehlt)
+
+    def _neustart_fragen(self, agent: Agent) -> None:
+        """Fragt nach. Der Agent geht als Wert mit, nicht als "der gerade gewaehlte".
+
+        Bis zum 30.12.2026 traf es den Gewaehlten, und der konnte sich zwischen
+        Menue und Bestaetigung geaendert haben.
+        """
         from chatterdome.tui.screens.bestaetigung_screen import BestaetigungScreen
 
         if self._demo_gesperrt():
-            return
-        agent = self._gewaehlt
-        if agent is None:
-            self.notify(t("notify.select_agent"), severity="warning")
             return
         # Seit dem 14.08.2026 geht der Neustart auch ueber Rechnergrenzen: das
         # CLI des Zielrechners beendet die Sitzung und oeffnet das Fenster
@@ -1371,19 +1743,29 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):  # 
             self.notify(t("notify.no_session"), severity="warning")
             return
 
-        self._neustart_kandidat = agent
         self.push_screen(
             BestaetigungScreen(
                 titel=t("confirm.restart_title"),
                 text=t("confirm.restart_text", name=agent.name),
+                aktion=t("confirm.btn_restart"),
             ),
-            callback=self._neustart_bestaetigt,
+            callback=partial(self._neustart_bestaetigt, agent),
         )
 
-    def _neustart_bestaetigt(self, ja: bool | None) -> None:
-        agent = self._neustart_kandidat
-        self._neustart_kandidat = None
-        if ja and agent is not None:
+    def _noch_da(self, agent: Agent) -> bool:
+        """Ob unter dem Namen noch dieselbe Sitzung laeuft.
+
+        ``stop`` kennt nur Namen. Traegt den inzwischen eine andere Sitzung, traefe
+        es die - dann lieber gar nichts tun und es sagen.
+        """
+        if any(kennung(a) == kennung(agent) and a.session_id == agent.session_id
+               for a in self._bestand.agenten):
+            return True
+        self.notify(t("notify.agent_gone", name=agent.name), severity="warning")
+        return False
+
+    def _neustart_bestaetigt(self, agent: Agent, ja: bool | None) -> None:
+        if ja and self._noch_da(agent):
             self._neustart_ausfuehren(agent.name, agent.session_id, agent.cwd, agent.rechner)
 
     @work(thread=True, group="neustart")
@@ -1426,11 +1808,16 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):  # 
         Ausstieg laengst neu vergeben sein, und ueber Rechnergrenzen hat die
         Oberflaeche ohnehin keinen Zugriff darauf. Wahr ist, was die
         Instanzliste sagt: solange die Sitzung dort steht, wird sie gefuehrt.
+
+        Und nur eine VOLLSTAENDIGE Liste sagt etwas. Eine gescheiterte Abfrage
+        liefert ebenfalls keine Sitzung, das ist aber kein Beleg.
         """
         ende = time.monotonic() + self.STERBEFRIST
         while True:
-            agenten = self._quelle.bestand().agenten
-            if not any(a.session_id == session_id for a in agenten):
+            bestand = self._quelle.bestand()
+            if bestand.vollstaendig and not any(
+                a.session_id == session_id for a in bestand.agenten
+            ):
                 return True
             if time.monotonic() >= ende:
                 return False
@@ -1439,7 +1826,7 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):  # 
     def _neustart_fertig(self, name: str, fehler: str) -> None:
         if fehler:
             self._schreibe_log(t("log.restart_failed", name=name, fehler=fehler), "error")
-            self.notify(fehler, severity="error", markup=False)
+            self.notify(fehler, severity="error")
         else:
             self._schreibe_log(t("log.restarted", name=name), "success")
         self.set_timer(3.0, self.aktualisieren)
@@ -1463,14 +1850,25 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):  # 
     def _update_fertig(self, rechner: str, version: str, fehler: str) -> None:
         if fehler:
             self._schreibe_log(t("log.update_failed", rechner=rechner, fehler=fehler), "error")
-            self.notify(fehler, severity="error", markup=False)
+            self.notify(fehler, severity="error")
             return
         self._schreibe_log(t("log.updated", rechner=rechner, version=version or "?"), "success")
         self.notify(t("notify.updated", rechner=rechner, version=version or "?"))
         self.aktualisieren()
 
     def action_refresh(self) -> None:
+        """Holt die Agenten neu und dazu, was der offene Reiter zeigt."""
         self.aktualisieren()
+        laden: dict[str, Callable[[], object]] = {
+            "tab-bus": self.bus_laden,
+            "tab-statistik": self._statistik_neu,
+            "tab-gedaechtnis": self.gedaechtnis_laden,
+            "tab-suche": self.index_vorbereiten,
+            "tab-diskussion": self._diskussionsarchiv_zeigen,
+        }
+        reiter = laden.get(self.query_one("#bereiche", TabbedContent).active)
+        if reiter is not None:
+            reiter()
 
     def action_show_usage(self) -> None:
         """Ermittelt den Verbrauch - einmalig, auf Zuruf.
@@ -1488,16 +1886,24 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):  # 
 
     def action_toggle_local(self) -> None:
         self._nur_lokal = not self._nur_lokal
-        self._einstellungen.speichern({"nur_lokal": self._nur_lokal})
+        self._merken({"nur_lokal": self._nur_lokal})
         self._schreibe_log(t("log.local_on") if self._nur_lokal else t("log.local_off"))
         self.aktualisieren()
 
     def action_toggle_log(self) -> None:
         panel = self.query_one("#log", LogPanel)
-        splitter = self.query_one("#log-splitter", HorizontalSplitter)
         panel.toggle()
-        splitter.display = panel.display
-        self._einstellungen.speichern({"log_sichtbar": panel.display})
+        # Ausblenden meldet das Panel selbst, siehe on_log_panel_hidden.
+        if not panel.has_class("-log-hidden"):
+            self._log_sichtbar_merken(True)
+
+    def on_log_panel_hidden(self, _ereignis: LogPanel.Hidden) -> None:
+        """Ausgeblendet, ueber die Taste oder das Kontextmenue des Protokolls."""
+        self._log_sichtbar_merken(False)
+
+    def _log_sichtbar_merken(self, sichtbar: bool) -> None:
+        self.query_one("#log-splitter", HorizontalSplitter).display = sichtbar
+        self._merken({"log_sichtbar": sichtbar})
 
     def action_cycle_theme(self) -> None:
         namen = sorted(self.available_themes.keys())
@@ -1517,7 +1923,7 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):  # 
             return
         with contextlib.suppress(Exception):
             if self._einstellungen.laden().get("theme") != theme_name:
-                self._einstellungen.speichern({"theme": theme_name})
+                self._merken({"theme": theme_name})
         self._theme_melden()
 
     def _theme_melden(self) -> None:
@@ -1547,6 +1953,7 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):  # 
         if self.is_web:
             self.notify(t("notify.web_quit"))
             return
+        self._diskussion_abbrechen()
         await super().action_quit()
 
     def action_show_about(self) -> None:
@@ -1581,7 +1988,7 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):  # 
             bereiche.active = "tab-agenten"
             return
         ansicht = self.query_one("#agenten", AgentenTabelle).ansicht_wechseln()
-        self._einstellungen.speichern({"agenten_ansicht": ansicht})
+        self._merken({"agenten_ansicht": ansicht})
 
     def action_show_settings(self) -> None:
         from chatterdome.tui.screens.einstellungen_screen import EinstellungenScreen
@@ -1594,7 +2001,7 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):  # 
     def _einstellungen_geschlossen(self, werte: dict[str, Any] | None) -> None:
         if werte is None:
             return
-        self._einstellungen.speichern(werte)
+        self._merken(werte)
         gespeichert = self._einstellungen.laden()
         if (
             dict(keymap.resolve(gespeichert).bindings) != dict(self._keymap_ergebnis.bindings)
@@ -1604,15 +2011,22 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):  # 
             # erst ab dem naechsten Start, und das soll man erfahren.
             self.notify(t("notify.keymap_restart"))
         self._nur_lokal = bool(werte.get("nur_lokal", self._nur_lokal))
+        takt = max(2, int(gespeichert.get("aktualisierung_sekunden", self._takt)))
+        if takt != self._takt:
+            self._takt = takt
+            self._takte_starten()
         self.notify(t("notify.settings_saved"))
         self.aktualisieren()
         self.namen_laden()
 
     def action_stop_agent(self) -> None:
-        agent = self._gewaehlt
-        if agent is None:
+        if self._gewaehlt is None:
             self.notify(t("notify.select_agent"), severity="warning")
             return
+        self._stop_fragen(self._gewaehlt)
+
+    def _stop_fragen(self, agent: Agent) -> None:
+        """Fragt nach, siehe ``_neustart_fragen``."""
         if agent.rechner.upper() != self._bestand.rechner.upper():
             self.notify(
                 t("notify.remote_stop", name=agent.name, rechner=agent.rechner),
@@ -1621,21 +2035,20 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):  # 
             return
         from chatterdome.tui.screens.bestaetigung_screen import BestaetigungScreen
 
-        self._stop_kandidat = agent.name
         self.push_screen(
             BestaetigungScreen(
                 titel=t("confirm.stop_title"),
                 text=t("confirm.stop_text", name=agent.name, rechner=agent.rechner),
+                aktion=t("confirm.btn_stop"),
             ),
-            callback=self._stop_bestaetigt,
+            callback=partial(self._stop_bestaetigt, agent),
         )
 
-    def _stop_bestaetigt(self, ja: bool | None) -> None:
+    def _stop_bestaetigt(self, agent: Agent, ja: bool | None) -> None:
         # Eigene Methode statt Lambda: der Worker gibt ein Worker-Objekt
         # zurueck, der Callback muss aber None liefern.
-        if ja and self._stop_kandidat:
-            self._stop_ausfuehren(self._stop_kandidat)
-        self._stop_kandidat = ""
+        if ja and self._noch_da(agent):
+            self._stop_ausfuehren(agent.name)
 
     @work(thread=True, group="stop")
     def _stop_ausfuehren(self, name: str) -> None:
@@ -1645,6 +2058,7 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):  # 
     def _stop_fertig(self, name: str, fehler: str) -> None:
         if fehler:
             self._schreibe_log(t("log.stop_failed", name=name, fehler=fehler), "error")
+            self.notify(fehler, severity="error")
         else:
             self._schreibe_log(t("log.stopped", name=name), "success")
         self.aktualisieren()
@@ -1681,7 +2095,7 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):  # 
         fehler = starte_lokal(einstellungen=self._einstellungen.laden())
         if fehler:
             self._schreibe_log(t("log.start_failed", fehler=fehler), "error")
-            self.notify(fehler, severity="error", markup=False)
+            self.notify(fehler, severity="error")
             return
         self._schreibe_log(t("log.started_agent", name="-"), "success")
         terminal = finde(str(self._einstellungen.laden().get("terminal", "")))

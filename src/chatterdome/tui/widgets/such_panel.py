@@ -94,6 +94,11 @@ class SuchPanel(Vertical):
         self._timer = None
         self.post_message(self.SucheGeaendert(text))
 
+    @property
+    def frage(self) -> str:
+        """Was gerade im Suchfeld steht."""
+        return str(self.query_one("#such-zeile", ClearableInput).value)
+
     def fokussiere(self) -> None:
         """Setzt den Schreibcursor ins Suchfeld - der Hauptweg in diesen Reiter."""
         self.query_one("#such-eingabe").focus()

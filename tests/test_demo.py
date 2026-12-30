@@ -24,7 +24,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
 import pytest
-from textual.widgets import TabbedContent
+from textual.widgets import TabbedContent, TextArea
 
 from chatterdome import __author__, debatte_ablauf, demo_ablauf, i18n
 from chatterdome.kern import demo_daten, demo_texte, umgebung
@@ -412,7 +412,7 @@ class TestSimulierteDiskussion:
         async with app.run_test(size=(180, 50)) as pilot:
             await _warten(pilot, 10)
             panel = app.query_one("#diskussion", DiskussionsPanel)
-            assert "Tabs" in panel.query_one("#disk-thema").text
+            assert "Tabs" in panel.query_one("#disk-thema", TextArea).text
             diskussion = Diskussion("Tabs oder Leerzeichen?",
                                     [Teilnehmer("Sirius", seite=PRO),
                                      Teilnehmer("Vega", seite=CONTRA)], runden=1)

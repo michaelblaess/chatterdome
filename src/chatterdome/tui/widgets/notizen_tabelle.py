@@ -12,12 +12,12 @@ from textual.binding import Binding, BindingType
 from textual.containers import Vertical
 from textual.coordinate import Coordinate
 from textual.message import Message
-from textual.widgets import DataTable, Static
+from textual.widgets import DataTable, Select, Static
 from textual_widgets import SearchInputWithHistory, vim_navigation_bindings
 
 from chatterdome.i18n import t
 from chatterdome.kern.gedaechtnis import Notiz
-from chatterdome.tui.schutz import klartext_oder_nichts
+from chatterdome.tui.schutz import woertlich, woertlich_oder_nichts
 
 # Feste Farben statt Theme-Variablen, wie bei der Agentenampel: die Aussage
 # haengt an der Farbe selbst und darf nicht mit dem Thema wandern.
@@ -82,10 +82,10 @@ class NotizenDaten(DataTable[Any]):
         # super() ist Pflicht, sonst bleibt die alte Hervorhebung stehen.
         super().watch_hover_coordinate(old, value)
         if value.row == -1:
-            self.tooltip = self.kopf_hinweise.get(value.column)
+            self.tooltip = woertlich_oder_nichts(self.kopf_hinweise.get(value.column))
             return
         # Beschreibung und Dateiname stammen aus fremden Notizen - siehe schutz.py.
-        self.tooltip = klartext_oder_nichts(self.zell_hinweise.get((value.row, value.column)))
+        self.tooltip = woertlich_oder_nichts(self.zell_hinweise.get((value.row, value.column)))
 
 
 class NotizenTabelle(Vertical):
@@ -97,6 +97,13 @@ class NotizenTabelle(Vertical):
         def __init__(self, notiz: Notiz | None) -> None:
             super().__init__()
             self.notiz = notiz
+
+    class OrtGewaehlt(Message):
+        """Ein anderer Bestand soll angezeigt werden."""
+
+        def __init__(self, pfad: str) -> None:
+            super().__init__()
+            self.pfad = pfad
 
     BINDINGS: ClassVar[list[BindingType]] = [
         # Ohne Rueckweg bleibt der Anwender nach dem ersten Klick in der
@@ -132,10 +139,16 @@ class NotizenTabelle(Vertical):
         ersten Zeile, ohne dass jemand etwas ausgewaehlt haette. Wer das
         verwechselt, zeigt rechts sofort eine Notiz und die Uebersicht nie.
         """
+        self._ort = ""
+        """Pfad des angezeigten Bestands, wie er in der Auswahl steht."""
         self._kopf: list[str] = []
         self._spalten: list[Any] = []
 
     def compose(self) -> ComposeResult:
+        ort = Select[str]([], prompt=t("mem.place"), compact=True, id="notizen-ort")
+        ort.tooltip = t("mem.place_tip")
+        ort.display = False
+        yield ort
         yield SearchInputWithHistory(
             placeholder=t("mem.filter"),
             icon="🔍",
@@ -178,6 +191,32 @@ class NotizenTabelle(Vertical):
         """Ersetzt den Bestand und baut die Tabelle neu auf."""
         self._notizen = notizen
         self._neu_aufbauen()
+
+    def orte_setzen(self, orte: list[tuple[str, str]], gewaehlt: str) -> None:
+        """Fuellt die Auswahl der Bestaende.
+
+        :param orte: (Name, Pfad) je Bestand.
+        :param gewaehlt: Pfad des angezeigten Bestands.
+        """
+        feld: Select[str] = self.query_one("#notizen-ort", Select)
+        self._ort = gewaehlt
+        # Bei einem einzigen Bestand gibt es nichts zu waehlen.
+        feld.display = len(orte) > 1
+        with feld.prevent(Select.Changed):
+            feld.set_options([(woertlich(name), pfad) for name, pfad in orte])
+            if any(pfad == gewaehlt for _name, pfad in orte):
+                feld.value = gewaehlt
+
+    def on_select_changed(self, ereignis: Select.Changed) -> None:
+        if ereignis.select.id != "notizen-ort":
+            return
+        ereignis.stop()
+        wert = ereignis.value
+        if not isinstance(wert, str) or wert == self._ort:
+            return
+        self._ort = wert
+        self._gewaehlt = ""
+        self.post_message(self.OrtGewaehlt(wert))
 
     def setze_filter(self, text: str) -> None:
         self._filter = text.strip().casefold()

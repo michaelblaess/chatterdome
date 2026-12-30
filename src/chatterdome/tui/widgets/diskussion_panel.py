@@ -25,6 +25,7 @@ from textual import events, on
 from textual.app import ComposeResult
 from textual.binding import Binding, BindingType
 from textual.containers import Container, Horizontal, Vertical, VerticalScroll
+from textual.content import Content
 from textual.message import Message
 from textual.widgets import Button, Checkbox, DataTable, Input, Label, Select, Static, TextArea
 from textual_widgets import StatusItem
@@ -45,6 +46,8 @@ from chatterdome.kern.debatte import (
 )
 from chatterdome.kern.diskussionsarchiv import Eintrag
 from chatterdome.kern.modelle import Agent
+from chatterdome.kern.steuerzeichen import ohne_steuerzeichen
+from chatterdome.tui.schutz import woertlich
 from chatterdome.tui.widgets.status_zeile import _tokens
 
 
@@ -229,18 +232,34 @@ class _AgentZeile(Horizontal):
     def __init__(self, agent: Agent, angekreuzt: bool, seite: str, **kwargs: Any) -> None:
         super().__init__(classes="disk-agent-zeile", **kwargs)
         self.agent = agent
+        self.beschriftung = self._text(agent)
         self._angekreuzt = angekreuzt
         self._seite = seite
 
     def compose(self) -> ComposeResult:
         yield Checkbox(
-            t("discussion.agent_entry", name=self.agent.name,
-              rechner=self.agent.rechner.upper(), status=self.agent.status),
+            self.beschriftung,
             value=self._angekreuzt, compact=True, classes="disk-agent-haken",
         )
         yield Select([(t("discussion.side_auto"), AUTO), ("PRO", PRO), ("CONTRA", CONTRA)],
                      value=self._seite, allow_blank=False, compact=True,
                      classes="disk-agent-seite")
+
+    @staticmethod
+    def _text(agent: Agent) -> Content:
+        return woertlich(t("discussion.agent_entry", name=agent.name,
+                           rechner=agent.rechner.upper(), status=agent.status))
+
+    def aktualisieren(self, agent: Agent) -> None:
+        """Neuer Stand desselben Agenten - sonst bliebe der Status von vorhin stehen."""
+        self.agent = agent
+        text = self._text(agent)
+        if text == self.beschriftung:
+            return
+        self.beschriftung = text
+        # Frisch eingehaengt gibt es den Haken noch nicht, dann nimmt ihn compose.
+        for haken in self.query(Checkbox):
+            haken.label = text
 
     # Der Zustand steht in der Zeile selbst und wird ueber die Aenderungen
     # nachgefuehrt, NICHT aus den Feldern gelesen. Frisch eingehaengt hat die
@@ -594,6 +613,7 @@ class DiskussionsPanel(Vertical):
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
         self._agenten: list[Agent] = []
+        self._eigener = ""
         self._zeilen: list[_AgentZeile] = []
         """Die aktuellen Zeilen. NICHT per query ermitteln: remove_children wirkt
         verzoegert, und eine Abfrage direkt nach dem Neuaufbau fand jeden Agenten
@@ -745,9 +765,11 @@ class DiskussionsPanel(Vertical):
         tabelle.clear()
         for e in eintraege:
             thema = e.thema if len(e.thema) <= 50 else f"{e.thema[:47]}..."
-            tabelle.add_row(_datum(e.beginn), ", ".join(e.teilnehmer), str(e.runden),
-                            _tokens(e.tokens), modell_name(e.modell), thema,
-                            key=str(e.kennung))
+            # Text statt blanker Zeichenkette: die liest die DataTable als Markup,
+            # und ein Thema mit "[/x]" beendete die App bei jedem Oeffnen erneut.
+            zellen = (_datum(e.beginn), ", ".join(e.teilnehmer), str(e.runden),
+                      _tokens(e.tokens), modell_name(e.modell), thema)
+            tabelle.add_row(*(Text(ohne_steuerzeichen(z)) for z in zellen), key=str(e.kennung))
         self.query_one("#disk-archiv-titel", Static).update(
             t("discussion.archive") if eintraege else t("discussion.archive_empty"))
 
@@ -782,14 +804,21 @@ class DiskussionsPanel(Vertical):
 
     # -- Agentenliste ---------------------------------------------------
 
-    def agenten_setzen(self, agenten: list[Agent]) -> None:
+    def agenten_setzen(self, agenten: list[Agent], eigener: str = "") -> None:
         """Nimmt den aktuellen Bestand. Baut die Liste nur neu, wenn sich Namen aendern.
 
         Haken und Seiten ueberleben den Neuaufbau ueber den Namen - sonst loeschte
         jede Aktualisierung des Bestands, was der Anwender gerade eingestellt hat.
+
+        :param eigener: Name dieses Rechners. Teilnehmer von anderen tragen ihren
+            Rechner mit, sonst ginge deren Auftrag an einen Gleichnamigen hier.
         """
+        self._eigener = eigener.upper()
         neu = [a for a in agenten if not a.selbst]
         if [(a.name, a.rechner) for a in neu] == [(a.name, a.rechner) for a in self._agenten]:
+            for zeile, agent in zip(self._zeilen, neu, strict=True):
+                zeile.aktualisieren(agent)
+            self._agenten = neu
             return
         vorher = {(z.agent.name, z.agent.rechner): (z.angekreuzt, z.seite)
                   for z in self._zeilen}
@@ -839,12 +868,18 @@ class DiskussionsPanel(Vertical):
         zeilen = [z for z in self._zeilen if z.angekreuzt]
         if len(zeilen) + int(neu) < 2:
             return None, t("discussion.too_few")
+        # Die Beitraege kennen nur Namen. Zwei Petras von zwei Rechnern waeren im
+        # Protokoll und bei der Abstimmung nicht auseinanderzuhalten.
+        namen = [z.agent.name.lower() for z in zeilen]
+        doppelt = sorted({z.agent.name for z in zeilen if namen.count(z.agent.name.lower()) > 1})
+        if doppelt:
+            return None, t("discussion.same_name", namen=", ".join(doppelt))
 
         format_wert = str(self.query_one("#disk-format", Select).value)
         mit_seiten = format_wert == "diskussion"
         diskussion = Diskussion(
             thema=thema,
-            teilnehmer=[Teilnehmer(z.agent.name,
+            teilnehmer=[Teilnehmer(z.agent.name, rechner=self._rechner(z.agent),
                                    seite=z.seite if mit_seiten and z.seite != AUTO else "")
                         for z in zeilen],
             format=format_wert,
@@ -877,6 +912,11 @@ class DiskussionsPanel(Vertical):
             neu=neu_teilnehmer,
             ohne_kontext=not self.query_one("#disk-mit-kontext", Checkbox).value,
         ), ""
+
+    def _rechner(self, agent: Agent) -> str:
+        """Der Rechner eines Teilnehmers, leer fuer diesen hier."""
+        rechner = agent.rechner.upper()
+        return "" if rechner == self._eigener else rechner
 
     def _seitenzeile(self, diskussion: Diskussion, teilnehmer: list[Teilnehmer]) -> str:
         if diskussion.format != "diskussion":
@@ -957,6 +997,9 @@ class DiskussionsPanel(Vertical):
         mit_kontext = self.query_one("#disk-weiter-kontext", Checkbox).value
         self.post_message(self.Fortsetzen(self._diskussion, int(roh), self._protokoll, modell,
                                           hinweis, mit_kontext))
+
+    def fortsetzen_angenommen(self) -> None:
+        """Es geht weiter - erst jetzt ist der Hinweis verbraucht."""
         self.query_one("#disk-weiter-info", TextArea).text = ""
 
     @on(Button.Pressed, "#disk-reinrufen")
@@ -966,7 +1009,10 @@ class DiskussionsPanel(Vertical):
             self.notify(t("discussion.shout_empty"), severity="warning")
             return
         self.post_message(self.Reinrufen(feld.text))
-        feld.text = ""
+
+    def zuruf_angenommen(self) -> None:
+        """Die Nachricht steht in der Diskussion - erst jetzt wird das Feld leer."""
+        self.query_one("#disk-zuruf", TextArea).text = ""
 
     def fortsetzen_vorbereiten(self) -> None:
         """Nach "Fortsetzen" im Kontextmenue: das Hinweisfeld bekommt den Fokus."""

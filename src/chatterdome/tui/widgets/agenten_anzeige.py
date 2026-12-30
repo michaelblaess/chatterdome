@@ -9,7 +9,7 @@ from __future__ import annotations
 from datetime import datetime
 
 from chatterdome.i18n import t
-from chatterdome.kern.modelle import Ampel
+from chatterdome.kern.modelle import Agent, Ampel
 
 # Feste Ampelfarben statt Theme-Variablen oder benannter ANSI-Farben: eine
 # Ampel hat rot, gelb und gruen, und die muessen auf jedem Theme genau so
@@ -24,6 +24,41 @@ AMPEL_FARBE = {
 BLINK_STIL = "bold #ffffff on #e74c3c"
 """Die helle Phase: weiss auf dem Warnrot der Ampel. Feste Farben statt Theme-Variablen,
 weil die Farbe hier die Aussage ist."""
+
+
+WARTE_STIL = "bold #1e1e1e on #f1c40f"
+"""Wartet auf eine Entscheidung. Dunkel auf dem Gelb der Ampel, damit es sich vom
+blossen Arbeiten unterscheidet, ohne eine vierte Ampelfarbe einzufuehren."""
+
+GEFLAGGT = "⚑"
+"""Haengt am Namen, solange ``Bescheid, wenn fertig`` eingeschaltet ist."""
+
+GETEILTER_ORDNER = "⧉"
+"""Steht vor dem Ordner, wenn dort noch eine Sitzung arbeitet."""
+
+
+def _wartegrund(wartet_auf: str) -> str:
+    """Der Grund uebersetzt. Ein unbekannter bleibt woertlich stehen, statt geraten zu sein.
+
+    Die Werte stehen in https://code.claude.com/docs/en/agent-view.md
+    """
+    bekannt = {
+        "permission prompt": t("wait.permission"),
+        "input needed": t("wait.input"),
+        "sandbox request": t("wait.sandbox"),
+        "worker request": t("wait.worker"),
+        "dialog open": t("wait.dialog"),
+    }
+    grund = " ".join(wartet_auf.split())
+    return bekannt.get(grund.lower(), grund)
+
+
+def _wartetext(agent: Agent) -> str:
+    """``wartet: Freigabe``. Leer, wenn die Sitzung nicht wartet."""
+    if not agent.wartet:
+        return ""
+    grund = _wartegrund(agent.wartet_auf)
+    return t("wait.text", grund=grund) if grund else t("wait.plain")
 
 
 def _tokens(wert: int) -> str:
