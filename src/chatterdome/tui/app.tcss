@@ -206,6 +206,35 @@ Fruehere:hover {
     color: $text;
 }
 
+/* -- Hinweise -- */
+
+#hinweise {
+    max-height: 8;
+    padding: 0 1;
+    border: round $warning 60%;
+    border-title-color: $warning;
+}
+
+.hinweis {
+    height: auto;
+}
+
+.hinweis:hover,
+.hinweis:focus {
+    background: $primary 30%;
+}
+
+/* Auf einem niedrigen Schirm gehoeren die Zeilen den Agenten. */
+.-sehr-niedrig #hinweise,
+.-niedrig #hinweise {
+    display: none;
+}
+
+/* Eine Kachel braucht elf Zeilen am Stueck. */
+.-mittel #agenten.-kacheln #hinweise {
+    display: none;
+}
+
 /* -- Recap -- */
 
 #recap {

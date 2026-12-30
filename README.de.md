@@ -83,6 +83,11 @@ https://github.com/user-attachments/assets/c0456572-c8f9-4da3-a7f3-c49b322cc195
 - **Vorformulierte Aufträge.** Zwischenstand, Pause, Abschließen und Wissen sichern füllen das
   Eingabefeld, abgeschickt wird von Hand. "Wissen sichern" bittet den Agenten, seine Erkenntnisse in
   Skills und Notizen festzuhalten.
+- **Hinweise zur Arbeitsweise.** Unter der Agentenliste steht, was gerade zu verbessern ist: eine
+  Sitzung wartet lange auf eine Antwort, liegt über 24 Stunden still oder schleppt einen großen
+  Kontext mit, zwei arbeiten gleichzeitig im selben Ordner, das Abo-Fenster ist fast verbraucht.
+  Feste Regeln, keine Tokens. Ein Klick springt zur Sitzung, der Rechtsklick blendet einen Hinweis
+  aus oder schaltet die Regel ab. In Fenstern unter 30 Zeilen Höhe entfallen die Hinweise.
 - **Bescheid, wenn fertig.** Im Kontextmenü eines Agenten einschalten, dann meldet sich die
   Oberfläche einmal, sobald er mit der Arbeit durch ist. Das geht, solange sie offen ist.
 - **Verbrauch des Abos.** Das 5-Stunden- und das 7-Tage-Fenster stehen im Rahmen über den

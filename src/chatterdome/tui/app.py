@@ -50,6 +50,7 @@ from chatterdome.kern.gedaechtnis import (
     zaehle_recalls,
 )
 from chatterdome.kern.gespraech import Abschnitt, Gespraech, Recap, recap
+from chatterdome.kern.hinweise import KONTEXT, REGELN, VERWAIST, Hinweis, finde_hinweise
 from chatterdome.kern.lokale_quelle import LokaleQuelle
 from chatterdome.kern.modelle import (
     Agent,
@@ -80,6 +81,7 @@ from chatterdome.tui.widgets.diskussion_panel import (
     protokoll_name,
 )
 from chatterdome.tui.widgets.gedaechtnis_detail import GedaechtnisDetail
+from chatterdome.tui.widgets.hinweis_panel import HinweisPanel, HinweisZeile
 from chatterdome.tui.widgets.knopfreihe import Knopfreihe
 from chatterdome.tui.widgets.kopf_panel import KopfPanel
 from chatterdome.tui.widgets.notizen_tabelle import NotizenTabelle
@@ -236,6 +238,13 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):
         self._index_gebaut = False
         self._index_laeuft = False
         """Die Auswertung. None, solange der Tab nie geoeffnet wurde."""
+
+        self._hinweise_aus = self._abgeschaltete(werte)
+        self._hinweise_verborgen: set[tuple[str, str]] = set()
+        """Bis zum Ende dieses Laufs ausgeblendet, siehe ``Hinweis.schluessel``."""
+        self._hinweis_ziel: Hinweis | None = None
+        self._hinweis_agent: Agent | None = None
+        """Wen das offene Menue beim Namen nennt."""
 
         self._gemeldete_systeme: dict[str, str] = {}
         self._start = time.monotonic()
@@ -532,6 +541,7 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):
         )
         self.query_one("#agenten", AgentenTabelle).uebernehmen(bestand.agenten)
         self.query_one("#status", StatusZeile).uebernehmen(bestand, verbrauch=self._verbrauch)
+        self._hinweise_zeigen()
         self._wartende_melden(alt, bestand)
         self._beobachtete_melden(alt, bestand)
 
@@ -549,6 +559,69 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):
             for grund in bestand.fehler:
                 self._schreibe_log(t("log.refresh_failed", fehler=grund), "warning")
             self._letzte_fehler = list(bestand.fehler)
+
+    # -- Hinweise -------------------------------------------------------
+
+    @staticmethod
+    def _abgeschaltete(werte: dict[str, Any]) -> set[str]:
+        roh = werte.get("hinweise_aus")
+        return {r for r in roh if r in REGELN} if isinstance(roh, list) else set()
+
+    def _hinweise_zeigen(self) -> None:
+        tabelle = self.query_one("#agenten", AgentenTabelle)
+        self.query_one("#hinweise", HinweisPanel).zeigen(
+            finde_hinweise(
+                self._bestand, aus=self._hinweise_aus, verborgen=self._hinweise_verborgen),
+            tabelle.beschriftung,
+        )
+
+    def on_hinweis_zeile_angeklickt(self, ereignis: HinweisZeile.Angeklickt) -> None:
+        """Zur Sitzung springen, bei jedem weiteren Klick zur naechsten."""
+        agenten = ereignis.hinweis.agenten
+        if not agenten:
+            return
+        jetzt = kennung(self._gewaehlt) if self._gewaehlt is not None else ""
+        kennungen = [kennung(a) for a in agenten]
+        stelle = kennungen.index(jetzt) + 1 if jetzt in kennungen else 0
+        self._waehle(agenten[stelle % len(agenten)])
+
+    def on_hinweis_zeile_menue_gewuenscht(self, ereignis: HinweisZeile.MenueGewuenscht) -> None:
+        from textual_widgets import ContextMenuItem, ContextMenuScreen
+
+        self._hinweis_ziel = ereignis.hinweis
+        self._hinweis_agent = None
+        if ereignis.hinweis.regel in (VERWAIST, KONTEXT):
+            # Wer aus der Reihe schon gewaehlt ist, bleibt es.
+            jetzt = kennung(self._gewaehlt) if self._gewaehlt is not None else ""
+            agenten = ereignis.hinweis.agenten
+            self._hinweis_agent = next((a for a in agenten if kennung(a) == jetzt), agenten[0])
+        agent = self._hinweis_agent
+        name = self.query_one("#agenten", AgentenTabelle).beschriftung(agent) if agent else ""
+        self.push_screen(
+            ContextMenuScreen([
+                *([ContextMenuItem("sichern", t("hint.menu_learn", name=name)),
+                   ContextMenuItem.separator()] if agent else []),
+                ContextMenuItem("ausblenden", t("hint.menu_hide")),
+                ContextMenuItem("abschalten", t("hint.menu_off")),
+            ], at=ereignis.bei),
+            callback=self._hinweis_menue_gewaehlt,
+        )
+
+    def _hinweis_menue_gewaehlt(self, auswahl: str | None) -> None:
+        hinweis = self._hinweis_ziel
+        if auswahl is None or hinweis is None:
+            return
+        if auswahl == "sichern":
+            if self._hinweis_agent is not None and self._waehle(self._hinweis_agent):
+                self._schnellbefehl("learn")
+            return
+        if auswahl == "ausblenden":
+            self._hinweise_verborgen |= hinweis.schluessel
+        elif auswahl == "abschalten":
+            self._hinweise_aus.add(hinweis.regel)
+            self._merken({"hinweise_aus": sorted(self._hinweise_aus)})
+            self.notify(t("hint.off", regel=t(f"hint.rule_{hinweis.regel}")))
+        self._hinweise_zeigen()
 
     # -- Wartende und Beobachtete ---------------------------------------
 
@@ -2122,6 +2195,7 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):
             # erst ab dem naechsten Start, und das soll man erfahren.
             self.notify(t("notify.keymap_restart"))
         self._nur_lokal = bool(werte.get("nur_lokal", self._nur_lokal))
+        self._hinweise_aus = self._abgeschaltete(gespeichert)
         takt = max(2, int(gespeichert.get("aktualisierung_sekunden", self._takt)))
         if takt != self._takt:
             self._takt = takt
