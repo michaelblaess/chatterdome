@@ -99,14 +99,24 @@ Screen {
     margin: 0 1 0 0;
 }
 
-/* Schmal passen vier Knoepfe nicht nebeneinander: zwei Reihen ohne Rahmen. */
-.-schmal #schnellbefehle {
+/* Passen die Knoepfe nicht nebeneinander, stehen sie in Spalten ohne Rahmen.
+   Die Klassen setzt Knopfreihe nach dem eigenen Platz. */
+#schnellbefehle.-eng {
     layout: grid;
-    grid-size: 2;
+    grid-size: 3;
     grid-rows: 1;
 }
 
-.-schmal #schnellbefehle Button {
+#schnellbefehle.-eng.-zwei {
+    grid-size: 2;
+}
+
+/* Der fuenfte Knopf steht hier allein und traegt die laengste Beschriftung. */
+#schnellbefehle.-eng.-zwei #quick-learn {
+    column-span: 2;
+}
+
+#schnellbefehle.-eng Button {
     width: 1fr;
     border: none;
     height: 1;

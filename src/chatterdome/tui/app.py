@@ -80,6 +80,7 @@ from chatterdome.tui.widgets.diskussion_panel import (
     protokoll_name,
 )
 from chatterdome.tui.widgets.gedaechtnis_detail import GedaechtnisDetail
+from chatterdome.tui.widgets.knopfreihe import Knopfreihe
 from chatterdome.tui.widgets.kopf_panel import KopfPanel
 from chatterdome.tui.widgets.notizen_tabelle import NotizenTabelle
 from chatterdome.tui.widgets.recap_panel import RecapPanel
@@ -101,7 +102,7 @@ MITLESEN_S = 1.5
 MITLESEN_FERN_S = 8.0
 """Ueber ssh seltener: jede Abfrage baut eine Verbindung auf."""
 
-SCHNELLBEFEHLE = ("status", "pause", "done")
+SCHNELLBEFEHLE = ("status", "pause", "done", "learn")
 """Vorformulierte Auftragstexte.
 
 Sie fuellen NUR das Eingabefeld - abgeschickt wird weiter bewusst.
@@ -270,7 +271,7 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):
                             input_id="eingabe",
                             id="eingabe-zeile",
                         )
-                        with Horizontal(id="schnellbefehle"):
+                        with Knopfreihe(id="schnellbefehle"):
                             yield Button(t("chat.send"), variant="primary", id="senden")
                             for schluessel in SCHNELLBEFEHLE:
                                 yield Button(

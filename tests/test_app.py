@@ -14,6 +14,7 @@ import pytest
 from rich.text import Text
 from textual.widgets import Button, DataTable, Input
 
+from chatterdome import i18n
 from chatterdome.i18n import t
 from chatterdome.kern.gespraech import Abschnitt
 from chatterdome.kern.modelle import Agent, Auftrag, Bestand, Busbestand, Ereignis, Namenspool
@@ -388,6 +389,35 @@ class TestBedienung:
         for schluessel in SCHNELLBEFEHLE:
             text = t(f"quick.{schluessel}_text")
             assert "/" not in text, f"{schluessel}: {text}"
+
+    async def test_wissen_sichern_nennt_den_skill(self, quelle: FakeQuelle) -> None:
+        app = ChatterdomeApp(quelle=quelle)
+        app._frage_disclaimer = lambda: None  # type: ignore[method-assign]
+        async with app.run_test(size=(160, 50)) as pilot:
+            await _gefuellt(app, pilot)
+            await pilot.click("#quick-learn")
+            await pilot.pause()
+            assert "update-skill" in app.query_one("#eingabe", Input).value
+            assert quelle.gesendet == [], "der Knopf fuellt nur das Feld"
+
+    @pytest.mark.parametrize("sprache", ["de", "en"])
+    @pytest.mark.parametrize("groesse", [(80, 24), (100, 30), (120, 38), (160, 50), (200, 55)])
+    async def test_alle_knoepfe_sind_ganz_zu_sehen(
+        self, quelle: FakeQuelle, groesse: tuple[int, int], sprache: str
+    ) -> None:
+        i18n.load_locale(sprache)
+        app = ChatterdomeApp(quelle=quelle)
+        app._frage_disclaimer = lambda: None  # type: ignore[method-assign]
+        async with app.run_test(size=groesse) as pilot:
+            await _gefuellt(app, pilot)
+            await pilot.pause()
+            reihe = app.query_one("#schnellbefehle")
+            knoepfe = list(reihe.query(Button))
+            assert len(knoepfe) == 5
+            for knopf in knoepfe:
+                assert reihe.region.contains_region(knopf.region), knopf.id
+                assert app.screen.region.contains_region(knopf.region), knopf.id
+                assert knopf.content_size.width >= len(str(knopf.label)), knopf.id
 
     async def test_statusleiste_zeigt_kennzahlen(self, quelle: FakeQuelle) -> None:
         from textual_widgets import StatusBar

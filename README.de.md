@@ -80,6 +80,9 @@ https://github.com/user-attachments/assets/c0456572-c8f9-4da3-a7f3-c49b322cc195
 - **Recap je Agent.** Darüber stehen Auftrag, Stand, offene Frage und geänderte Dateien. Er entsteht
   aus dem Transkript und kostet keine Tokens. Ein Klick klappt ihn ein. Als geändert zählt, was über
   Edit und Write lief, nicht was ein Shell-Befehl geschrieben hat.
+- **Vorformulierte Aufträge.** Zwischenstand, Pause, Abschließen und Wissen sichern füllen das
+  Eingabefeld, abgeschickt wird von Hand. "Wissen sichern" bittet den Agenten, seine Erkenntnisse in
+  Skills und Notizen festzuhalten.
 - **Bescheid, wenn fertig.** Im Kontextmenü eines Agenten einschalten, dann meldet sich die
   Oberfläche einmal, sobald er mit der Arbeit durch ist. Das geht, solange sie offen ist.
 - **Verbrauch des Abos.** Das 5-Stunden- und das 7-Tage-Fenster stehen im Rahmen über den
