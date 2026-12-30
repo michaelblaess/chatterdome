@@ -8,6 +8,7 @@ import inspect
 import sqlite3
 import threading
 import time
+import uuid
 from collections.abc import Callable
 from functools import partial
 from pathlib import Path
@@ -37,6 +38,7 @@ from textual_widgets import (
 from chatterdome import __author__, __version__, __year__, haftung
 from chatterdome.i18n import current_language, t
 from chatterdome.kern import absturz, eigenleben, meldung, umgebung
+from chatterdome.kern import einstellungen as einstellungen_modul
 from chatterdome.kern.debatte import Diskussion, als_markdown, hinweis_anhaengen
 from chatterdome.kern.diskussionsarchiv import Diskussionsarchiv
 from chatterdome.kern.einstellungen import Einstellungen
@@ -1333,6 +1335,17 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):
             ContextMenuItem("nur_host", t("menu.filter_host")),
             ContextMenuItem("update", t("menu.update")),
             ContextMenuItem.separator(),
+            ContextMenuItem(
+                "neue_sitzung",
+                _nur_hier(t("menu.new_here"), hier),
+                enabled=hier and bool(agent.cwd),
+            ),
+            ContextMenuItem(
+                "neue_boese_sitzung",
+                _nur_hier(t("menu.new_wit_here"), hier),
+                enabled=hier and bool(agent.cwd),
+            ),
+            ContextMenuItem.separator(),
             ContextMenuItem("neustart", t("menu.restart"), enabled=bool(agent.session_id)),
             ContextMenuItem("stop", _nur_hier(t("menu.stop"), hier), enabled=hier),
         ]
@@ -1340,6 +1353,21 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):
             ContextMenuScreen(eintraege, at=ereignis.bei),
             callback=self._menue_gewaehlt,
         )
+
+    def on_agenten_tabelle_freie_flaeche(self, ereignis: AgentenTabelle.FreieFlaeche) -> None:
+        from textual_widgets import ContextMenuItem, ContextMenuScreen
+
+        self.push_screen(
+            ContextMenuScreen([
+                ContextMenuItem("normal", t("menu.new")),
+                ContextMenuItem("boese", t("menu.new_wit")),
+            ], at=ereignis.bei),
+            callback=self._freie_flaeche_gewaehlt,
+        )
+
+    def _freie_flaeche_gewaehlt(self, auswahl: str | None) -> None:
+        if auswahl is not None:
+            self._sitzung_starten(boese=auswahl == "boese")
 
     def _menue_gewaehlt(self, auswahl: str | None) -> None:
         agent = self._menue_ziel
@@ -1371,6 +1399,8 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):
             self.query_one("#agenten", AgentenTabelle).setze_filter(agent.rechner)
         elif auswahl == "update":
             self._update_starten(agent.rechner)
+        elif auswahl in {"neue_sitzung", "neue_boese_sitzung"}:
+            self._sitzung_starten(agent.cwd, boese=auswahl == "neue_boese_sitzung")
         elif auswahl == "neustart":
             self._neustart_fragen(agent)
         elif auswahl == "stop":
@@ -2070,7 +2100,13 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):
                 self._neustart_fertig, name, t("restart.still_running", name=name)
             )
             return
-        fehler = starte_resume(session_id, cwd, self._einstellungen.laden())
+        # Mitgeben, sonst haengt der Ton allein am bisherigen Verlauf.
+        try:
+            argumente = self._regelargumente() if session_id in self._eigenleben else []
+            fehler = starte_resume(
+                session_id, cwd, self._einstellungen.laden(), claude_argumente=argumente)
+        except OSError as ausnahme:
+            fehler = str(ausnahme)
         self.call_from_thread(self._neustart_fertig, name, fehler)
 
     STERBEFRIST = 8.0
@@ -2369,19 +2405,52 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):
         super().action_open_link(link_id)
 
     def action_start_agent(self) -> None:
+        self._sitzung_starten()
+
+    def _regelargumente(self) -> list[str]:
+        """Der freche Ton als Startargumente, siehe ``eigenleben.startargumente``."""
+        return eigenleben.startargumente(current_language(), einstellungen_modul.VERZEICHNIS)
+
+    def _sitzung_starten(self, ordner: str = "", *, boese: bool = False) -> None:
+        """Oeffnet eine neue Sitzung im Terminal.
+
+        :param ordner: Arbeitsverzeichnis, leer fuer das der Oberflaeche.
+        :param boese: Die Sitzung kennt die Regeln aus ``eigenleben`` ab dem Start.
+        """
         from chatterdome.tui.starter import starte_lokal
 
         if self._demo_gesperrt():
             return
 
-        # Die Einstellungen mitgeben: dort steht, welches Terminal genommen
-        # wird und was darin vor Claude laufen soll.
-        fehler = starte_lokal(einstellungen=self._einstellungen.laden())
+        sitzung = ""
+        argumente: list[str] = []
+        if ordner and not Path(ordner).is_dir():
+            fehler = t("notify.dir_missing", ordner=ordner)
+        else:
+            try:
+                if boese:
+                    # Die Kennung vorgeben, sonst wuesste das Menue nicht, welche
+                    # der neuen Sitzungen die boese ist.
+                    sitzung = str(uuid.uuid4())
+                    argumente = ["--session-id", sitzung, *self._regelargumente()]
+                # Die Einstellungen mitgeben: dort steht, welches Terminal genommen
+                # wird und was darin vor Claude laufen soll.
+                fehler = starte_lokal(
+                    verzeichnis=ordner,
+                    einstellungen=self._einstellungen.laden(),
+                    claude_argumente=argumente,
+                )
+            except OSError as ausnahme:
+                fehler = str(ausnahme)
         if fehler:
             self._schreibe_log(t("log.start_failed", fehler=fehler), "error")
             self.notify(fehler, severity="error")
             return
-        self._schreibe_log(t("log.started_agent", name="-"), "success")
+        if sitzung:
+            self._eigenleben = eigenleben.umgeschaltet(self._eigenleben, sitzung, True)
+            self._merken({"eigenleben": self._eigenleben})
+        self._schreibe_log(t("log.session_started_wit" if boese else "log.session_started"),
+                           "success")
         terminal = finde(str(self._einstellungen.laden().get("terminal", "")))
         if terminal is not None and not terminal.fenster:
             # Ohne Fenster sieht man vom Start nichts - also sagen, wo er laeuft.

@@ -217,6 +217,13 @@ class AgentenTabelle(Vertical):
             super().__init__()
             self.agent = agent
 
+    class FreieFlaeche(Message):
+        """Rechtsklick neben die Agenten."""
+
+        def __init__(self, bei: tuple[int, int]) -> None:
+            super().__init__()
+            self.bei = bei
+
     class MenueGewuenscht(Message):
         """Rechtsklick auf einen Agenten."""
 
@@ -674,6 +681,13 @@ class AgentenTabelle(Vertical):
 
     def on_agenten_kacheln_gewaehlt(self, ereignis: AgentenKacheln.Gewaehlt) -> None:
         self._cursor_auf(ereignis.index)
+
+    def on_click(self, event: events.Click) -> None:
+        # Klicks auf eine Zeile oder Kachel kommen hier nicht an, die halten
+        # AgentenDaten und AgentenKachel auf.
+        if event.button == 3 and isinstance(event.widget, AgentenDaten | AgentenKacheln):
+            event.stop()
+            self.post_message(self.FreieFlaeche((event.screen_x, event.screen_y)))
 
     def on_agenten_kacheln_aufgerufen(self, ereignis: AgentenKacheln.Aufgerufen) -> None:
         agent = self._bei_zeile(ereignis.index)

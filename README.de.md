@@ -89,10 +89,13 @@ https://github.com/user-attachments/assets/c0456572-c8f9-4da3-a7f3-c49b322cc195
   oder Notizen aus dem Memory liegen nur auf diesem Rechner, also weder gepusht noch in der Cloud
   noch auf einem Netzlaufwerk. Feste Regeln, keine Tokens. Ein Klick springt zur Sitzung, der Rechtsklick blendet einen Hinweis
   aus oder schaltet die Regel ab. In Fenstern unter 30 Zeilen Höhe entfallen die Hinweise.
-- **Eigenleben, ein Versuch.** Im Kontextmenü eines Agenten einschalten, dann darf er im Chat auch
-  einmal frech und schlagfertig antworten: höchstens eine Pointe je Antwort, nie auf Kosten eines
-  Menschen und nie in Code, Commits oder Dokumenten. Die Sitzung bekommt die Regeln als Auftrag, das
-  kostet einmalig Tokens. Nach `/clear` sind sie vergessen, nach `/compact` möglicherweise auch.
+- **Neue Sitzung per Rechtsklick.** Auf einem Agenten startet sie in dessen Ordner, auf freier Fläche
+  im Ordner der Oberfläche. Sie öffnet sich im eingestellten Terminal.
+- **Böse machen, ein Versuch.** Der Agent darf im Chat auch einmal frech und schlagfertig antworten:
+  höchstens eine Pointe je Antwort, nie auf Kosten eines Menschen und nie in Code, Commits oder
+  Dokumenten. Das geht im Kontextmenü mit einer laufenden Sitzung oder gleich als "Neue böse
+  Sitzung". Eine laufende bekommt die Regeln als Auftrag, das kostet einmalig Tokens, und nach
+  `/clear` sind sie vergessen. Eine neue kennt sie von Anfang an.
 - **Bescheid, wenn fertig.** Im Kontextmenü eines Agenten einschalten, dann meldet sich die
   Oberfläche einmal, sobald er mit der Arbeit durch ist. Das geht, solange sie offen ist.
 - **Verbrauch des Abos.** Das 5-Stunden- und das 7-Tage-Fenster stehen im Rahmen über den

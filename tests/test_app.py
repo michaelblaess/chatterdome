@@ -685,7 +685,8 @@ class TestNeustart:
         gerufen: list[tuple[str, str]] = []
 
         def fake_resume(
-            session_id: str, verzeichnis: str = "", einstellungen: object = None
+            session_id: str, verzeichnis: str = "", einstellungen: object = None,
+            *, claude_argumente: object = None,
         ) -> str:
             gerufen.append((session_id, verzeichnis))
             return ""
@@ -716,7 +717,7 @@ class TestNeustart:
         monkeypatch.setattr(
             starter_modul,
             "starte_resume",
-            lambda sid, wd="", e=None: lokal_gerufen.append(sid) or "",  # type: ignore[func-returns-value]
+            lambda sid, wd="", e=None, **_: lokal_gerufen.append(sid) or "",  # type: ignore[func-returns-value]
         )
         monkeypatch.setattr(zeit_modul, "sleep", lambda _s: None)
 
@@ -1050,7 +1051,7 @@ class TestKeinZweitesFensterAufEinemGespraech:
         monkeypatch.setattr(
             starter_modul,
             "starte_resume",
-            lambda sid, wd="", e=None: gerufen.append(sid) or "",  # type: ignore[func-returns-value]
+            lambda sid, wd="", e=None, **_: gerufen.append(sid) or "",  # type: ignore[func-returns-value]
         )
         monkeypatch.setattr(zeit_modul, "sleep", lambda _s: None)
 

@@ -1,5 +1,7 @@
 """Eigenleben: ein Agent darf im Chat auch einmal schlagfertig antworten.
 
+In der Oberflaeche heisst das "Boese machen" (Michael, 30.12.2026).
+
 Ein Schalter je Sitzung, bewusst ohne Auswahl von Charakteren. Die Regeln reisen als
 Text im Auftrag mit und nicht als Skill: so wirken sie auch auf einem anderen
 Rechner und ohne Installation.
@@ -10,9 +12,11 @@ Gespraech: in Dateien, Commits und Texten an andere hat er nichts verloren.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 EIN = {
     "de": """\
-Eigenleben an: Ab jetzt darfst Du in Deinen Antworten im Chat ruhig einmal frech, trocken und \
+Frecher Ton an: Ab jetzt darfst Du in Deinen Antworten im Chat ruhig einmal frech, trocken und \
 schlagfertig sein. Das gilt für diese Sitzung, bis es jemand abschaltet oder um Sachlichkeit bittet.
 
 So geht es:
@@ -39,7 +43,7 @@ Kommentare, Commits, Dokumente, Tickets, Mails, Nachrichten an andere Agenten od
 Lies dafür nichts nach und ändere keine Datei. Quittiere mit einem einzigen Satz, gern schon im \
 neuen Ton.""",
     "en": """\
-A life of its own, on: From now on you may be cheeky, dry and quick-witted in your chat answers. \
+Cheeky tone on: From now on you may be cheeky, dry and quick-witted in your chat answers. \
 This holds for this session until someone turns it off or asks for a factual tone.
 
 How it works:
@@ -68,9 +72,9 @@ in the new tone if you like.""",
 }
 
 AUS = {
-    "de": "Eigenleben aus: Antworte ab jetzt wieder sachlich und ohne Pointen, so wie vor dem "
+    "de": "Frecher Ton aus: Antworte ab jetzt wieder sachlich und ohne Pointen, so wie vor dem "
           "Einschalten. Lies nichts nach und ändere keine Datei, eine kurze Quittung genügt.",
-    "en": "A life of its own, off: From now on answer factually and without punchlines again, as "
+    "en": "Cheeky tone off: From now on answer factually and without punchlines again, as "
           "before it was turned on. Do not look anything up and do not change any file, a short "
           "acknowledgement is enough.",
 }
@@ -83,6 +87,29 @@ def auftrag(an: bool, sprache: str) -> str:
     """Der Text an die Sitzung, ohne Uebersetzung auf Englisch."""
     texte = EIN if an else AUS
     return texte.get(sprache, texte["en"])
+
+
+def startregeln(sprache: str) -> str:
+    """Dieselben Regeln fuer den Systemprompt einer neuen Sitzung.
+
+    Ohne den letzten Absatz: er verlangt eine Quittung, und beim Start gibt es
+    keinen Auftrag, den sie quittieren koennte.
+    """
+    return auftrag(True, sprache).rsplit("\n\n", 1)[0]
+
+
+def startargumente(sprache: str, ordner: Path) -> list[str]:
+    """Claude-Argumente, mit denen eine Sitzung die Regeln von Anfang an kennt.
+
+    Als Datei, weil mehrzeiliger Text den Weg durch die .cmd-Startdatei nicht
+    uebersteht.
+
+    :raises OSError: wenn sich die Datei nicht schreiben laesst.
+    """
+    ordner.mkdir(parents=True, exist_ok=True)
+    datei = ordner / f"frecher-ton.{sprache}.txt"
+    datei.write_text(startregeln(sprache) + "\n", encoding="utf-8", newline="\n")
+    return ["--append-system-prompt-file", str(datei)]
 
 
 def gemerkt(werte: object) -> list[str]:
