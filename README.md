@@ -87,6 +87,10 @@ https://github.com/user-attachments/assets/c0456572-c8f9-4da3-a7f3-c49b322cc195
   used up, or memory notes exist only on this computer, neither pushed nor in the cloud nor on a
   network drive. Fixed rules, no tokens. A click jumps to the session, a right-click hides a hint or turns
   its rule off. Windows with fewer than 30 rows do not show the hints.
+- **A life of its own, an experiment.** Switch it on in an agent's context menu and the agent may be
+  cheeky and quick-witted in the chat: at most one punchline per answer, never at a person's expense
+  and never in code, commits or documents. The session receives the rules as a task, which costs
+  tokens once. They are forgotten after `/clear` and possibly after `/compact`.
 - **Tell me when it is done.** Switch it on in an agent's context menu and the app notifies you
   once, as soon as the agent has finished. This works while the app is open.
 - **Subscription usage.** The 5-hour and the 7-day window are shown in the frame above the tabs
