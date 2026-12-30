@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from typing import Protocol
 
+from chatterdome.kern.gespraech import Abschnitt
 from chatterdome.kern.modelle import Auftrag, Bestand, Busbestand, Namenspool
 
 
@@ -43,6 +44,22 @@ class Quelle(Protocol):
         self, name: str, *, session_id: str = "", seit: str = ""
     ) -> tuple[list[Auftrag], str]:
         """Wie ``verlauf``, dazu die Fehlermeldung - leer, wenn die Abfrage gelang."""
+        ...
+
+    def gespraech(
+        self,
+        session_id: str,
+        *,
+        rechner: str = "",
+        ab: int | None = None,
+        vor: int | None = None,
+    ) -> Abschnitt:
+        """Ein Abschnitt dessen, was in der Sitzung zu lesen ist.
+
+        :param rechner: leer fuer diesen Rechner.
+        :param ab: nur was hinter dieser Marke dazukam.
+        :param vor: der Abschnitt vor dieser Marke. Ohne beides der juengste.
+        """
         ...
 
     def bestandsverlauf(self, grenze: int = 0) -> Busbestand:

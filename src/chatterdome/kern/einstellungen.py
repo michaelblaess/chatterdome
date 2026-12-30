@@ -73,6 +73,7 @@ VORGABEN: dict[str, Any] = {
     "nur_lokal": False,
     "aktualisierung_sekunden": 5,
     "log_sichtbar": True,
+    "recap_offen": True,
     # Neues Terminal. "auto" heisst: das erste vorhandene nehmen.
     "terminal": "auto",
     # Befehle, die im neuen Terminal VOR Claude laufen - eine je Zeile.

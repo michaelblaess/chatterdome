@@ -15,6 +15,7 @@ from rich.text import Text
 from textual.widgets import Button, DataTable, Input
 
 from chatterdome.i18n import t
+from chatterdome.kern.gespraech import Abschnitt
 from chatterdome.kern.modelle import Agent, Auftrag, Bestand, Busbestand, Ereignis, Namenspool
 from chatterdome.kern.protokolle import Quelle
 from chatterdome.tui import starter as starter_modul
@@ -101,6 +102,16 @@ class FakeQuelle:
         self, name: str, *, session_id: str = "", seit: str = ""
     ) -> tuple[list[Auftrag], str]:
         return self.verlauf(name, session_id=session_id, seit=seit), ""
+
+    def gespraech(
+        self,
+        session_id: str,
+        *,
+        rechner: str = "",
+        ab: int | None = None,
+        vor: int | None = None,
+    ) -> Abschnitt:
+        return Abschnitt(anfang=ab or 0, ende=ab or 0)
 
     def bestandsverlauf(self, grenze: int = 0) -> Busbestand:
         return Busbestand(rechner="TESTHOST", zeit="")

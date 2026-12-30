@@ -49,6 +49,7 @@ from chatterdome.kern.gedaechtnis import (
     uebernimm_recalls,
     zaehle_recalls,
 )
+from chatterdome.kern.gespraech import Abschnitt, Gespraech, Recap, recap
 from chatterdome.kern.lokale_quelle import LokaleQuelle
 from chatterdome.kern.modelle import (
     Agent,
@@ -81,6 +82,7 @@ from chatterdome.tui.widgets.diskussion_panel import (
 from chatterdome.tui.widgets.gedaechtnis_detail import GedaechtnisDetail
 from chatterdome.tui.widgets.kopf_panel import KopfPanel
 from chatterdome.tui.widgets.notizen_tabelle import NotizenTabelle
+from chatterdome.tui.widgets.recap_panel import RecapPanel
 from chatterdome.tui.widgets.statistik_dashboard import StatistikDashboard
 from chatterdome.tui.widgets.status_zeile import StatusZeile
 from chatterdome.tui.widgets.such_panel import SuchPanel
@@ -92,6 +94,12 @@ ABSENDER = "Chatterdome"
 Sie ist keine Claude-Sitzung und hat deshalb keine Session-ID, aus der der
 Bus sonst den Namen zieht. Ohne die Angabe stand in jedem Auftrag "unbekannt".
 """
+
+MITLESEN_S = 1.5
+"""So oft wird nach Neuem in der gewaehlten Sitzung gesehen."""
+
+MITLESEN_FERN_S = 8.0
+"""Ueber ssh seltener: jede Abfrage baut eine Verbindung auf."""
 
 SCHNELLBEFEHLE = ("status", "pause", "done")
 """Vorformulierte Auftragstexte.
@@ -180,6 +188,9 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):
         self._beendet = False
         self._menue_ziel: Agent | None = None
         self._verlauf_blase: Blase | None = None
+        self._gespraech = Gespraech()
+        self._gespraech_laeuft = False
+        self._gespraech_zuletzt = 0.0
         """Die Blase, auf der das Verlaufsmenue geoeffnet wurde."""
 
         self._letzter_speicherort = str(Path.home())
@@ -244,6 +255,10 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):
                 )
                 yield VerticalSplitter(target_id="agenten", min_size=40, id="mitte-splitter")
                 with Vertical(id="verlauf-raum"):
+                    yield RecapPanel(
+                        offen=bool(self._einstellungen.laden().get("recap_offen", True)),
+                        id="recap",
+                    )
                     yield VerlaufPanel(id="verlauf")
                     yield HorizontalSplitter(target_id="verlauf", min_size=5, id="eingabe-splitter")
                     with Vertical(id="eingabe-raum"):
@@ -314,6 +329,7 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):
             self._schreibe_log(f"[!] {problem.message}")
         self._theme_melden()
         self._takte_starten()
+        self.set_interval(MITLESEN_S, self._gespraech_takt)
         self._fenstertitel_setzen()
         if not self._einstellungen.laden().get("log_sichtbar", True):
             self.query_one("#log", LogPanel).hide()
@@ -960,6 +976,75 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):
             self._schreibe_log(t("log.history_failed", name=titel, fehler=fehler), "warning")
         self._verlauf_fehler = fehler
 
+    # -- Gespraech und Recap ---------------------------------------------
+
+    def _gespraech_waehlen(self, agent: Agent | None, titel: str = "") -> None:
+        """Stellt das Mitlesen auf eine andere Sitzung um, wenn es eine andere ist."""
+        sitzung = (agent.session_id, agent.rechner) if agent is not None else ("", "")
+        if sitzung == (self._gespraech.session_id, self._gespraech.rechner):
+            return
+        self._gespraech = Gespraech(*sitzung)
+        self._gespraech_zuletzt = 0.0
+        self.query_one("#recap", RecapPanel).zeigen(Recap())
+        if agent is not None:
+            self.query_one("#verlauf", VerlaufPanel).gespraech_zeigen(titel, self._gespraech)
+            self._gespraech_takt()
+
+    def _gespraech_takt(self) -> None:
+        """Fragt nach Neuem, solange der Verlauf zu sehen ist."""
+        agent = self._gewaehlt
+        if agent is None or not agent.session_id or self._gespraech_laeuft:
+            return
+        if self.query_one("#bereiche", TabbedContent).active != "tab-agenten":
+            return
+        hier = agent.rechner.upper() == self._bestand.rechner.upper()
+        pause = 0.0 if hier else MITLESEN_FERN_S
+        if time.monotonic() - self._gespraech_zuletzt < pause and self._gespraech_zuletzt:
+            return
+        self._gespraech_laeuft = True
+        self.gespraech_laden(agent, "" if hier else agent.rechner, self._gespraech.ende, None)
+
+    @work(thread=True, group="gespraech")
+    def gespraech_laden(
+        self, agent: Agent, rechner: str, ab: int | None, vor: int | None
+    ) -> None:
+        abschnitt = self._quelle.gespraech(agent.session_id, rechner=rechner, ab=ab, vor=vor)
+        self.call_from_thread(self._gespraech_uebernehmen, agent, abschnitt, vor is not None)
+
+    def _gespraech_uebernehmen(self, agent: Agent, abschnitt: Abschnitt, davor: bool) -> None:
+        self._gespraech_laeuft = False
+        gewaehlt = self._gewaehlt
+        stand = self._gespraech
+        if gewaehlt is None or (agent.session_id, agent.rechner) != (
+            stand.session_id, stand.rechner
+        ):
+            self._gespraech_takt()  # Inzwischen ist eine andere Sitzung gewaehlt.
+            return
+        self._gespraech_zuletzt = time.monotonic()
+        panel = self.query_one("#verlauf", VerlaufPanel)
+        if davor:
+            geaendert = stand.voranstellen(abschnitt)
+        else:
+            geaendert = stand.uebernehmen(abschnitt)
+            if panel.am_ende:
+                stand.kuerzen()
+        if not geaendert:
+            return
+        titel = self.query_one("#agenten", AgentenTabelle).beschriftung(gewaehlt)
+        panel.gespraech_zeigen(titel, stand)
+        self.query_one("#recap", RecapPanel).zeigen(recap(stand.eintraege))
+
+    def on_verlauf_panel_fruehere_gewuenscht(self) -> None:
+        agent = self._gewaehlt
+        if agent is None or self._gespraech_laeuft or not self._gespraech.fruehere:
+            return
+        self._gespraech_laeuft = True
+        hier = agent.rechner.upper() == self._bestand.rechner.upper()
+        self.gespraech_laden(agent, "" if hier else agent.rechner, None, self._gespraech.anfang)
+
+    def on_recap_panel_umgeschaltet(self, ereignis: RecapPanel.Umgeschaltet) -> None:
+        self._merken({"recap_offen": ereignis.offen})
+
     # -- Ereignisse -----------------------------------------------------
 
     def on_agenten_tabelle_ausgewaehlt(self, ereignis: AgentenTabelle.Ausgewaehlt) -> None:
@@ -994,6 +1079,7 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):
             eingabe.border_title = woertlich(t("chat.to_nobody")) if not gesperrt else ""
             if vorher is not None:
                 self.query_one("#verlauf", VerlaufPanel).leeren(t("chat.none_selected"))
+            self._gespraech_waehlen(None)
         else:
             # Beschriftung statt blossem Namen: bei zwei gleichnamigen Agenten
             # steht hier "Petra@SENZA", sonst saehe das Feld fuer beide gleich
@@ -1009,6 +1095,7 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):
             eingabe.border_title = (
                 "" if agent.selbst else woertlich(t("chat.to", name=beschriftung))
             )
+            self._gespraech_waehlen(agent, beschriftung)
             self.verlauf_laden(agent)
         self.refresh_bindings()
 
@@ -1135,10 +1222,11 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):
         panel = self.query_one("#verlauf", VerlaufPanel)
         self._verlauf_blase = ereignis.blase
         hat_blase = ereignis.blase is not None
+        hat_auftrag = ereignis.blase is not None and bool(ereignis.blase.auftrag_id)
         hat_inhalt = bool(panel.sichtbarer_text())
         eintraege = [
             ContextMenuItem("blase_kopieren", t("menu.chat.copy_entry"), enabled=hat_blase),
-            ContextMenuItem("auftrag_id", t("menu.chat.copy_id"), enabled=hat_blase),
+            ContextMenuItem("auftrag_id", t("menu.chat.copy_id"), enabled=hat_auftrag),
             ContextMenuItem.separator(),
             ContextMenuItem("alles_kopieren", t("menu.chat.copy_all"), enabled=hat_inhalt),
             ContextMenuItem("speichern", t("menu.chat.save"), enabled=hat_inhalt),

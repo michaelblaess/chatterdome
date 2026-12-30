@@ -72,6 +72,12 @@ https://github.com/user-attachments/assets/c0456572-c8f9-4da3-a7f3-c49b322cc195
 - **Waiting sessions stand out.** A session waiting for an approval or an answer moves to the
   top of the list, with the reason next to it. `w` jumps to the next one. If you like, it also
   sends a [notification to your phone](#notifications-on-your-phone).
+- **The full history of a session.** Next to the agents you can read what is in the selected session:
+  inputs, answers and tool calls, with the tasks from the bus and their receipts in between. New
+  entries show up on their own, from other machines too. Scrolling up loads earlier ones.
+- **A recap for each agent.** Above it you see the task, the state, the open question and the changed
+  files. It is built from the transcript and costs no tokens. A click collapses it. Files count as
+  changed when Edit or Write touched them, not when a shell command did.
 - **Tell me when it is done.** Switch it on in an agent's context menu and the app notifies you
   once, as soon as the agent has finished. This works while the app is open.
 - **Subscription usage.** The 5-hour and the 7-day window are shown in the frame above the tabs

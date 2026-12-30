@@ -615,6 +615,16 @@ Kompaktieren zu bringen - kein CLI-Flag, kein Hook, keine API. Kompaktierung wir
 Operator kann deshalb nur **melden**, wer nah an der Grenze ist (Spalte Kontext färbt sich ab
 600k gelb, ab 800k rot, plus Hinweiszeile). Getippt werden muss `/compact` dort.
 
+## Das Gespräch einer Sitzung lesen
+
+`chatterdome transcript --session <id> [--host RECHNER]` gibt den jüngsten Abschnitt eines Gesprächs als
+JSON aus: Eingaben, Antworten, Werkzeugaufrufe, Rückblicke. Mit `--from <ende>` kommt nur, was seitdem
+dazukam, mit `--before <anfang>` der Abschnitt davor. Die Marken sind Byte-Versätze. Gelesen wird vom Ende
+her, ein Transkript mit 189 MB braucht 0,25 s (RAINBOW, 30.12.2026). Fehler stehen als `fehler` im JSON.
+
+Der `rueckblick` ist der Text, den Claude Code selbst als `away_summary` ins Transkript schreibt. Daraus
+baut die Oberfläche den Recap, ohne ein Modell zu fragen.
+
 ## Meldung aufs Handy: `meldung.mjs`
 
 `chatterdome notify "Titel" "Text"` schickt eine Meldung an einen Dienst nach Art von ntfy (POST,

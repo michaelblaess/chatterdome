@@ -21,6 +21,7 @@ const SHOT = join(HIER, '..', 'skills', 'operator', 'shot.mjs');
 const UPDATE = join(HIER, '..', 'skills', 'operator', 'update.mjs');
 const NEUSTART = join(HIER, '..', 'skills', 'operator', 'neustart.mjs');
 const MELDUNG = join(HIER, '..', 'skills', 'operator', 'meldung.mjs');
+const GESPRAECH = join(HIER, '..', 'skills', 'operator', 'gespraech.mjs');
 const BUS = join(HIER, '..', 'skills', 'claude-bus', 'bus.mjs');
 const KOSTEN = join(HIER, '..', 'skills', 'claude-bus', 'kosten.mjs');
 
@@ -38,6 +39,7 @@ const ZIELE = {
   update: UPDATE,
   restart: NEUSTART, neustart: NEUSTART,
   notify: MELDUNG,
+  transcript: GESPRAECH,
   send: BUS, read: BUS, ack: BUS, doctor: BUS, pending: BUS,
   open: BUS, tasks: BUS, task: BUS, history: BUS, receive: BUS,
   log: BUS, bestand: BUS, config: BUS, einstellungen: BUS,
@@ -66,6 +68,8 @@ function hilfe() {
                                    dasselbe fuer einen anderen Rechner
     chatterdome restart --setup      Windows: Aufgabe fuer den ssh-Zugriff anlegen
     chatterdome become-operator      diese Sitzung uebernimmt den Operator-Namen
+    chatterdome transcript --session <id> [--host RECHNER]
+                                   das Gespraech einer Sitzung als JSON
 
   Bildschirm
     chatterdome shot [RECHNER]       Bildschirmfoto, lokal oder ueber das Tailnet
@@ -112,7 +116,7 @@ if (!befehl) {
   const ziel = ZIELE[befehl];
   // starte.mjs und kosten.mjs kennen den Unterbefehl nicht, sie sind selbst
   // schon das Kommando - deshalb faellt er dort weg.
-  const eigenstaendig = [STARTE, KOSTEN, SHOT, UPDATE, NEUSTART, MELDUNG];
+  const eigenstaendig = [STARTE, KOSTEN, SHOT, UPDATE, NEUSTART, MELDUNG, GESPRAECH];
   const rest = eigenstaendig.includes(ziel) ? argv.slice(1) : argv;
   process.argv = [process.argv[0], ziel, ...rest];
   await import(pathToFileURL(ziel).href);

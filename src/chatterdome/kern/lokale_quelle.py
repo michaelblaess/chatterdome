@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from chatterdome.kern import umgebung
+from chatterdome.kern.gespraech import Abschnitt, Eintrag
 from chatterdome.kern.modelle import (
     Agent,
     Auftrag,
@@ -32,6 +33,7 @@ from chatterdome.kern.modelle import (
     Namenspool,
 )
 from chatterdome.kern.steuerzeichen import bereinigt
+from chatterdome.kern.transkripte import claude_transkript
 
 ZEITGRENZE = 25.0
 """Sekunden. Eine Mesh-Abfrage ueber SSH braucht spuerbar laenger als eine lokale."""
@@ -76,6 +78,7 @@ class LokaleQuelle:
 
     def __init__(self, befehl: list[str] | None = None) -> None:
         self._befehl = befehl if befehl is not None else finde_befehl()
+        self._transkripte: dict[str, Path] = {}
 
     # -- oeffentlich ----------------------------------------------------
 
@@ -217,6 +220,64 @@ class LokaleQuelle:
         if roh is None:
             return [], fehler
         return [self._auftrag(e) for e in roh.get("auftraege", [])], ""
+
+    def gespraech(
+        self,
+        session_id: str,
+        *,
+        rechner: str = "",
+        ab: int | None = None,
+        vor: int | None = None,
+    ) -> Abschnitt:
+        """Ein Abschnitt des Gespraechs, hier oder ueber ssh von einem anderen Rechner.
+
+        Die Oberflaeche fragt im Sekundentakt nach. Lokal genuegt meist ein Blick
+        auf die Dateigroesse, erst bei Zuwachs startet ein Prozess.
+        """
+        fern = bool(rechner) and rechner.upper() != _rechnername().upper()
+        if not fern and ab is not None and self._transkriptgroesse(session_id) == ab:
+            return Abschnitt(anfang=ab, ende=ab)
+        args = ["transcript", "--session", session_id]
+        if ab is not None:
+            args += ["--from", str(ab)]
+        if vor is not None:
+            args += ["--before", str(vor)]
+        if fern:
+            args += ["--host", rechner]
+        roh, fehler = self._json(args)
+        if roh is None:
+            return Abschnitt(fehler=fehler)
+        if roh.get("fehler"):
+            return Abschnitt(fehler=str(roh["fehler"]))
+        return Abschnitt(
+            eintraege=[
+                Eintrag(
+                    ort=int(e.get("ort") or 0),
+                    teil=int(e.get("teil") or 0),
+                    zeit=str(e.get("zeit") or ""),
+                    art=str(e.get("art") or ""),
+                    text=str(e.get("text") or ""),
+                    werkzeug=str(e.get("werkzeug") or ""),
+                    datei=str(e.get("datei") or ""),
+                    von=str(e.get("von") or ""),
+                )
+                for e in roh.get("eintraege") or []
+            ],
+            anfang=int(roh.get("anfang") or 0),
+            ende=int(roh.get("ende") or 0),
+            neu=bool(roh.get("neu")),
+        )
+
+    def _transkriptgroesse(self, session_id: str) -> int | None:
+        pfad = self._transkripte.get(session_id) or claude_transkript(session_id)
+        if pfad is None:
+            return None
+        self._transkripte[session_id] = pfad
+        try:
+            return pfad.stat().st_size
+        except OSError:
+            del self._transkripte[session_id]
+            return None
 
     def bestandsverlauf(self, grenze: int = 0) -> Busbestand:
         """Alles, was im Bus dieses Rechners liegt.

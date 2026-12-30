@@ -169,6 +169,62 @@ Screen {
     border-left: solid $accent;
 }
 
+.blase.antwort,
+.blase.werkzeug,
+.blase.hinweis {
+    margin: 0 0 1 0;
+}
+
+.blase.werkzeug,
+.blase.hinweis {
+    color: $text-muted;
+}
+
+.blase.hinweis {
+    text-style: italic;
+}
+
+Fruehere {
+    height: 1;
+    margin: 0 0 1 0;
+    text-align: center;
+    color: $text-muted;
+}
+
+Fruehere:hover {
+    background: $primary 30%;
+    color: $text;
+}
+
+/* -- Recap -- */
+
+#recap {
+    height: auto;
+    max-height: 14;
+    padding: 0 1;
+    border: round $foreground 40%;
+    background: $surface;
+}
+
+#recap.-leer {
+    display: none;
+}
+
+#recap.-zu {
+    max-height: 3;
+}
+
+/* Unter 40 Zeilen darf der Recap den Verlauf nicht verdraengen. */
+.-mittel #recap {
+    max-height: 5;
+}
+
+/* Auf einem niedrigen Schirm gehoeren die Zeilen dem Verlauf. */
+.-sehr-niedrig #recap,
+.-niedrig #recap {
+    display: none;
+}
+
 .verlauf-hinweis {
     height: auto;
     padding: 1 2;

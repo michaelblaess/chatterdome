@@ -15,6 +15,7 @@ from chatterdome.i18n import t
 from chatterdome.kern import demo_texte
 from chatterdome.kern.demo_daten import arbeitsordner, sitzung
 from chatterdome.kern.demo_texte import CLAUDE_VERSION, RECHNER_SYSTEME, sprache
+from chatterdome.kern.gespraech import Abschnitt, Eintrag
 from chatterdome.kern.modelle import (
     Agent,
     Auftrag,
@@ -65,6 +66,43 @@ _BUS: dict[str, list[tuple[str, str, str, str, str, int]]] = {
 """(von, an, text, zustand, antwort, minuten her) - der vorbereitete Bus.
 
 Die Namen sind die Sterne der Vorlage, ``DemoQuelle`` uebersetzt sie ins gewaehlte Motiv."""
+
+
+_GESPRAECH: dict[str, list[tuple[int, str, str, str, str]]] = {
+    "de": [
+        (9, "nutzer", "", "", ""),
+        (9, "agent", "", "Ich sehe mir zuerst den Stand und die letzten Änderungen an.", ""),
+        (8, "werkzeug", "Bash", "Stand und letzte Commits ansehen", ""),
+        (8, "werkzeug", "Read", "src/report.py", ""),
+        (6, "werkzeug", "Edit", "src/report.py", "src/report.py"),
+        (5, "werkzeug", "Bash", "Tests ausführen", ""),
+        (4, "fehler", "", "1 failed, 41 passed", ""),
+        (3, "werkzeug", "Edit", "tests/test_report.py", "tests/test_report.py"),
+        (2, "werkzeug", "Bash", "Tests erneut ausführen", ""),
+        (0, "agent", "",
+         "Erledigt, alle **42 Tests** sind grün.\n\n"
+         "- `src/report.py`: Die Summe zählt leere Zeilen nicht mehr mit.\n"
+         "- `tests/test_report.py`: Der Fall ist jetzt abgesichert.\n\n"
+         "Soll ich daraus gleich ein Release machen?", ""),
+    ],
+    "en": [
+        (9, "nutzer", "", "", ""),
+        (9, "agent", "", "I will look at the current state and the latest changes first.", ""),
+        (8, "werkzeug", "Bash", "Show state and latest commits", ""),
+        (8, "werkzeug", "Read", "src/report.py", ""),
+        (6, "werkzeug", "Edit", "src/report.py", "src/report.py"),
+        (5, "werkzeug", "Bash", "Run the tests", ""),
+        (4, "fehler", "", "1 failed, 41 passed", ""),
+        (3, "werkzeug", "Edit", "tests/test_report.py", "tests/test_report.py"),
+        (2, "werkzeug", "Bash", "Run the tests again", ""),
+        (0, "agent", "",
+         "Done, all **42 tests** pass.\n\n"
+         "- `src/report.py`: The total no longer counts empty rows.\n"
+         "- `tests/test_report.py`: The case is covered now.\n\n"
+         "Shall I turn this into a release?", ""),
+    ],
+}
+"""(Minuten her, Art, Werkzeug, Text, Datei). Ein leerer Text steht fuer die Aufgabe des Agenten."""
 
 
 def _stempel(wann: datetime) -> str:
@@ -181,6 +219,29 @@ class DemoQuelle:
         self, name: str, *, session_id: str = "", seit: str = ""
     ) -> tuple[list[Auftrag], str]:
         return self.verlauf(name, session_id=session_id, seit=seit), ""
+
+    def gespraech(
+        self,
+        session_id: str,
+        *,
+        rechner: str = "",
+        ab: int | None = None,
+        vor: int | None = None,
+    ) -> Abschnitt:
+        if ab is not None or vor is not None:
+            marke = ab if ab is not None else vor or 0
+            return Abschnitt(anfang=marke, ende=marke)
+        with self._sperre:
+            agent = next((a for a in self._agenten if a.session_id == session_id), None)
+        if agent is None:
+            return Abschnitt(fehler=t("demo.unknown_agent", name=session_id))
+        ende = datetime.fromisoformat(agent.letzte_zeit.replace("Z", "+00:00"))
+        eintraege = [
+            Eintrag(ort=i * 100, teil=0, zeit=_stempel(ende - timedelta(minutes=minuten)),
+                    art=art, text=text or agent.aufgabe or "", werkzeug=werkzeug, datei=datei)
+            for i, (minuten, art, werkzeug, text, datei) in enumerate(_GESPRAECH[self._lang])
+        ]
+        return Abschnitt(eintraege=eintraege, anfang=0, ende=len(eintraege) * 100, neu=True)
 
     def bestandsverlauf(self, grenze: int = 0) -> Busbestand:
         with self._sperre:
