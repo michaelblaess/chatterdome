@@ -36,7 +36,7 @@ from textual_widgets import (
 
 from chatterdome import __author__, __version__, __year__, haftung
 from chatterdome.i18n import current_language, t
-from chatterdome.kern import absturz, meldung, umgebung
+from chatterdome.kern import absturz, eigenleben, meldung, umgebung
 from chatterdome.kern.debatte import Diskussion, als_markdown, hinweis_anhaengen
 from chatterdome.kern.diskussionsarchiv import Diskussionsarchiv
 from chatterdome.kern.einstellungen import Einstellungen
@@ -257,6 +257,7 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):
         self._index_laeuft = False
         """Die Auswertung. None, solange der Tab nie geoeffnet wurde."""
 
+        self._eigenleben = eigenleben.gemerkt(werte.get("eigenleben"))
         self._hinweise_aus = self._abgeschaltete(werte)
         self._hinweise_verborgen: set[tuple[str, str]] = set()
         """Bis zum Ende dieses Laufs ausgeblendet, siehe ``Hinweis.schluessel``."""
@@ -717,6 +718,34 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):
         else:
             self.notify(t("watch.off", name=name))
         tabelle.beobachten(self._beobachtet)
+
+    def _eigenleben_umschalten(self, agent: Agent) -> None:
+        """Schickt der Sitzung die Regeln. Gemerkt wird erst, was angekommen ist."""
+        if self._demo_gesperrt():
+            return
+        an = agent.session_id not in self._eigenleben
+        text = eigenleben.auftrag(an, current_language())
+        if (kennung(agent), text) in self._unterwegs:
+            return
+        self._unterwegs.add((kennung(agent), text))
+        self._eigenleben_schicken(agent, text, an)
+
+    @work(thread=True, group="senden")
+    def _eigenleben_schicken(self, agent: Agent, text: str, an: bool) -> None:
+        fehler = self._quelle.senden(
+            agent.name, text, quittung=True, host=agent.rechner, von=ABSENDER)
+        self.call_from_thread(self._eigenleben_fertig, agent, text, an, fehler)
+
+    def _eigenleben_fertig(self, agent: Agent, text: str, an: bool, fehler: str) -> None:
+        self._unterwegs.discard((kennung(agent), text))
+        name = self.query_one("#agenten", AgentenTabelle).beschriftung(agent)
+        if fehler:
+            self._schreibe_log(t("log.send_failed", name=name, fehler=fehler), "error")
+            self.notify(fehler, severity="error")
+            return
+        self._eigenleben = eigenleben.umgeschaltet(self._eigenleben, agent.session_id, an)
+        self._merken({"eigenleben": self._eigenleben})
+        self.notify(t("wit.on" if an else "wit.off", name=name))
 
     @work(thread=True, group="meldung")
     def _aufs_handy(self, titel: str, text: str) -> None:
@@ -1279,6 +1308,11 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):
                 "beobachten",
                 t("menu.watch_off") if kennung(agent) in self._beobachtet else t("menu.watch_on"),
             ),
+            ContextMenuItem(
+                "eigenleben",
+                t("menu.wit_off") if agent.session_id in self._eigenleben else t("menu.wit_on"),
+                enabled=not agent.selbst and agent.erreichbar and bool(agent.session_id),
+            ),
             ContextMenuItem.separator(),
             ContextMenuItem("bild", t("menu.screenshot")),
             ContextMenuItem("nur_host", t("menu.filter_host")),
@@ -1306,6 +1340,8 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):
                 self._schnellbefehl("status")
         elif auswahl == "beobachten":
             self._beobachten_umschalten(agent)
+        elif auswahl == "eigenleben":
+            self._eigenleben_umschalten(agent)
         elif auswahl == "kopiere_name":
             self._in_zwischenablage(agent.name)
         elif auswahl == "kopiere_id":

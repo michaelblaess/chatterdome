@@ -95,6 +95,8 @@ VORGABEN: dict[str, Any] = {
     "agenten_ansicht": "tabelle",
     # Abgeschaltete Regeln der Hinweise, siehe kern/hinweise.py.
     "hinweise_aus": [],
+    # Sitzungen mit Eigenleben, siehe kern/eigenleben.py.
+    "eigenleben": [],
 }
 
 
