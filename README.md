@@ -78,6 +78,9 @@ https://github.com/user-attachments/assets/c0456572-c8f9-4da3-a7f3-c49b322cc195
 - **A recap for each agent.** Above it you see the task, the state, the open question and the changed
   files. It is built from the transcript and costs no tokens. A click collapses it. Files count as
   changed when Edit or Write touched them, not when a shell command did.
+- **Prepared requests.** Progress, Pause, Wrap up and Save insights fill the input field, you send
+  them yourself. "Save insights" asks the agent to record what it has learned in skills and memory
+  notes.
 - **Tell me when it is done.** Switch it on in an agent's context menu and the app notifies you
   once, as soon as the agent has finished. This works while the app is open.
 - **Subscription usage.** The 5-hour and the 7-day window are shown in the frame above the tabs
