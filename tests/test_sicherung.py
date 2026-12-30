@@ -21,7 +21,7 @@ def _git(ordner: Path, *args: str) -> None:
 
 def _notizen(ordner: Path, anzahl: int = 2) -> Path:
     ordner.mkdir(parents=True, exist_ok=True)
-    (ordner / "MEMORY.md").write_text("x", encoding="utf-8")
+    (ordner / "MEMORY.md").write_text("# Index\n", encoding="utf-8")
     for i in range(anzahl):
         (ordner / f"n{i}.md").write_text("x", encoding="utf-8")
     return ordner
@@ -116,3 +116,17 @@ def test_projektordner_ohne_index_zaehlt_mit(tmp_path: Path) -> None:
     orte = gedaechtnis_orte(claude=tmp_path)
     assert [o.name for o in orte] == ["memory", "p"]
     assert [(u.name, u.notizen) for u in nur_lokal((o.name, o.pfad) for o in orte)] == [("p", 2)]
+
+
+@pytest.mark.parametrize(("inhalt", "zaehlt"), [
+    ("# Titel\n\n- [A](a.md) - Verweis\n---\n", False),
+    ("# Titel\n\n- **Musik**: liegt auf D\n", True),
+    ("", False),
+])
+def test_eine_memory_datei_mit_eigenen_notizen_zaehlt(
+    tmp_path: Path, inhalt: str, zaehlt: bool
+) -> None:
+    ordner = tmp_path / "memory"
+    ordner.mkdir()
+    (ordner / "MEMORY.md").write_text(inhalt, encoding="utf-8")
+    assert [u.notizen for u in nur_lokal([("memory", ordner)])] == ([1] if zaehlt else [])

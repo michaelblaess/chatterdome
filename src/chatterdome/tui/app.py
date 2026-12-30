@@ -257,6 +257,8 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):
         self._index_laeuft = False
         """Die Auswertung. None, solange der Tab nie geoeffnet wurde."""
 
+        self._vorlaeufig = False
+        """Bisher ist nur der eigene Rechner da, die anderen stehen noch aus."""
         self._eigenleben = eigenleben.gemerkt(werte.get("eigenleben"))
         self._hinweise_aus = self._abgeschaltete(werte)
         self._hinweise_verborgen: set[tuple[str, str]] = set()
@@ -535,15 +537,26 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):
 
     @work(thread=True, exclusive=True, group="abfrage")
     def aktualisieren(self, tokens: bool = False) -> None:
-        """Holt den Bestand. Laeuft im Thread, weil der Unterprozess blockiert."""
+        """Holt den Bestand. Laeuft im Thread, weil der Unterprozess blockiert.
+
+        Beim ersten Mal erst nur den eigenen Rechner: ein anderer, der nicht
+        antwortet, soll die eigenen Agenten nicht aufhalten.
+        """
         self._laeuft = True
+        mesh = not self._nur_lokal
         try:
-            bestand = self._quelle.bestand(mesh=not self._nur_lokal, tokens=tokens)
+            if mesh and not self._bestand.zeit:
+                eigene = self._quelle.bestand()
+                if eigene.zeit:
+                    self.call_from_thread(self._bestand_uebernehmen, eigene, vorlaeufig=True)
+            bestand = self._quelle.bestand(mesh=mesh, tokens=tokens)
         finally:
             self._laeuft = False
         self.call_from_thread(self._bestand_uebernehmen, bestand, tokens)
 
-    def _bestand_uebernehmen(self, bestand: Bestand, verbrauch: bool = False) -> None:
+    def _bestand_uebernehmen(
+        self, bestand: Bestand, verbrauch: bool = False, *, vorlaeufig: bool = False
+    ) -> None:
         # Vor der ersten Abfrage gibt es keinen Stand, mit dem sich vergleichen laesst.
         alt = self._bestand if self._bestand.zeit else None
         # Eine gescheiterte Abfrage beweist nicht, dass jemand weg ist.
@@ -564,7 +577,9 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):
         self.query_one("#agenten", AgentenTabelle).uebernehmen(bestand.agenten)
         self.query_one("#status", StatusZeile).uebernehmen(bestand, verbrauch=self._verbrauch)
         self._hinweise_zeigen()
-        self._wartende_melden(alt, bestand)
+        # Wer auf einem anderen Rechner schon beim Start wartete, ist nicht neu.
+        self._wartende_melden(None if self._vorlaeufig else alt, bestand)
+        self._vorlaeufig = vorlaeufig or (self._vorlaeufig and not bestand.vollstaendig)
         self._beobachtete_melden(alt, bestand)
 
         # Betriebssystem je Rechner einmalig ins Protokoll - dauerhaft in
