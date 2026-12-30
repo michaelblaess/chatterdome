@@ -29,6 +29,32 @@ Titel aendern. Im Tab stand statt "chatterdome v0.3.1" meistens nur "Claude"
 setzt seinen Prozesstitel. Ausserhalb von Windows ist der Wert 0 und wirkt nicht.
 """
 
+SUCHSPERRE = "NODEFAULTCURRENTDIRECTORYINEXEPATH"
+"""Umgebungsvariable von Windows, in der Schreibweise von ``os.environ``."""
+
+_sperre_von_uns = False
+
+
+def nur_aus_pfad() -> None:
+    """Programme nur noch aus dem PATH starten, nicht aus dem aktuellen Ordner.
+
+    Windows sucht ``git`` oder ``powershell`` zuerst im aktuellen Ordner. Wer
+    Chatterdome in einem fremden Repo startet, in dem eine ``git.exe`` liegt, fuehrte
+    die aus, ohne etwas anzuklicken (belegt am 30.12.2026). Gilt auch fuer Node.
+    """
+    global _sperre_von_uns
+    if sys.platform == "win32" and SUCHSPERRE not in os.environ:
+        os.environ[SUCHSPERRE] = "1"
+        _sperre_von_uns = True
+
+
+def ohne_suchsperre(werte: dict[str, str]) -> dict[str, str]:
+    """Die Umgebung fuer ein Terminalfenster: dort gilt, was der Anwender gewohnt ist."""
+    if not _sperre_von_uns:
+        return werte
+    return {k: w for k, w in werte.items() if k.upper() != SUCHSPERRE}
+
+
 MARKE = ".chatterdome-demo"
 """Datei in der Demo-Wurzel. Nur ein Ordner mit dieser Marke wird geleert."""
 

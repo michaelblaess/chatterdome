@@ -38,7 +38,6 @@ from textual_widgets import (
 from chatterdome import __author__, __version__, __year__, haftung
 from chatterdome.i18n import current_language, t
 from chatterdome.kern import absturz, eigenleben, meldung, umgebung
-from chatterdome.kern import einstellungen as einstellungen_modul
 from chatterdome.kern.debatte import Diskussion, als_markdown, hinweis_anhaengen
 from chatterdome.kern.diskussionsarchiv import Diskussionsarchiv
 from chatterdome.kern.einstellungen import Einstellungen
@@ -68,6 +67,7 @@ from chatterdome.kern.modelle import (
 from chatterdome.kern.protokolle import Quelle
 from chatterdome.kern.sicherung import Ungesichert, nur_lokal
 from chatterdome.kern.statistik import Statistik, lade_statistik
+from chatterdome.kern.steuerzeichen import ohne_steuerzeichen
 from chatterdome.kern.suche import Bilanz, Suchindex
 from chatterdome.kern.terminals import finde
 from chatterdome.kern.umgebung import rechnername
@@ -106,9 +106,31 @@ MITLESEN_S = 1.5
 
 MITLESEN_FERN_S = 8.0
 
+"""Ueber ssh seltener: jede Abfrage baut eine Verbindung auf."""
+
 SICHERUNG_TAKT_S = 600.0
 """Wie oft nachgesehen wird, ob Notizen nur auf diesem Rechner liegen."""
-"""Ueber ssh seltener: jede Abfrage baut eine Verbindung auf."""
+
+NEUE_TAKT = 1.5
+"""So oft wird nach einer eben gestarteten Sitzung gesehen."""
+
+NEUE_FRIST = 25.0
+"""Ab wann gemeldet wird, dass sie auf sich warten laesst."""
+
+NEUE_AUFGEBEN = 600.0
+
+NEU_DAUER = 30.0
+"""So lange bleibt eine neue Sitzung hervorgehoben."""
+
+
+@dataclasses.dataclass(frozen=True)
+class Erwartet:
+    """Eine gestartete Sitzung, die noch nicht im Bestand steht."""
+
+    roast: bool
+    seit: float
+    gemeldet: bool = False
+
 
 SCHNELLBEFEHLE = ("status", "pause", "done", "learn")
 """Vorformulierte Auftragstexte.
@@ -262,6 +284,9 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):
         self._vorlaeufig = False
         """Bisher ist nur der eigene Rechner da, die anderen stehen noch aus."""
         self._eigenleben = eigenleben.gemerkt(werte.get("eigenleben"))
+        self._erwartet: dict[str, Erwartet] = {}
+        self._neue: set[str] = set()
+        """Eben gestartete Sitzungen, eine Weile hervorgehoben."""
         self._hinweise_aus = self._abgeschaltete(werte)
         self._hinweise_verborgen: set[tuple[str, str]] = set()
         """Bis zum Ende dieses Laufs ausgeblendet, siehe ``Hinweis.schluessel``."""
@@ -442,7 +467,8 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):
         Fast jede Meldung traegt einen Namen, einen Pfad oder eine Fehlerausgabe.
         Textual liest sie sonst als Markup, und ``[/x]`` darin beendet die App.
         """
-        super().notify(message, title=title, severity=severity, timeout=timeout, markup=markup)
+        super().notify(ohne_steuerzeichen(message), title=title, severity=severity,
+                       timeout=timeout, markup=markup)
 
     # -- Verweise -------------------------------------------------------
 
@@ -584,6 +610,7 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):
         self._wartende_melden(None if self._vorlaeufig else alt, bestand)
         self._vorlaeufig = vorlaeufig or (self._vorlaeufig and not bestand.vollstaendig)
         self._beobachtete_melden(alt, bestand)
+        self._neue_begruessen(bestand)
 
         # Betriebssystem je Rechner einmalig ins Protokoll - dauerhaft in
         # der Tabelle waere es eine Spalte, die in jeder Zeile dasselbe sagt.
@@ -754,7 +781,9 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):
         """Schickt der Sitzung die Regeln. Gemerkt wird erst, was angekommen ist."""
         if self._demo_gesperrt():
             return
-        an = agent.session_id not in self._eigenleben
+        self._roast_schicken(agent, agent.session_id not in self._eigenleben)
+
+    def _roast_schicken(self, agent: Agent, an: bool) -> None:
         text = eigenleben.auftrag(an, current_language(), self._eigener_ton())
         if (kennung(agent), text) in self._unterwegs:
             return
@@ -1918,7 +1947,12 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):
 
     def _statuszeile_fuer_reiter(self) -> None:
         """Im Reiter Diskussion zeigt die Statuszeile deren Stand, sonst den des Bus."""
-        status = self.query_one("#status", StatusZeile)
+        try:
+            status = self.query_one("#status", StatusZeile)
+        except NoMatches:
+            # Beim Beenden kommt noch eine Nachricht der Diskussion an, wenn der
+            # Bildschirm schon abgebaut ist, wie in _auswahl_uebernehmen.
+            return
         aktiv = self.query_one("#bereiche", TabbedContent).active
         kennzahlen = None
         if aktiv == "tab-diskussion":
@@ -2119,11 +2153,9 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):
                 self._neustart_fertig, name, t("restart.still_running", name=name)
             )
             return
-        # Mitgeben, sonst haengt der Ton allein am bisherigen Verlauf.
         try:
-            argumente = self._regelargumente() if session_id in self._eigenleben else []
             fehler = starte_resume(
-                session_id, cwd, self._einstellungen.laden(), claude_argumente=argumente)
+                session_id, cwd, self._einstellungen.laden(), im_hintergrund=True)
         except OSError as ausnahme:
             fehler = str(ausnahme)
         self.call_from_thread(self._neustart_fertig, name, fehler)
@@ -2430,48 +2462,44 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):
     def action_start_agent(self) -> None:
         self._sitzung_starten()
 
-    def _regelargumente(self) -> list[str]:
-        """Der Roast Mode als Startargumente, siehe ``eigenleben.startargumente``."""
-        return eigenleben.startargumente(
-            current_language(), einstellungen_modul.VERZEICHNIS, self._eigener_ton())
-
     def _sitzung_starten(self, ordner: str = "", *, roast: bool = False) -> None:
         """Oeffnet eine neue Sitzung im Terminal.
 
         :param ordner: Arbeitsverzeichnis, leer fuer das der Oberflaeche.
-        :param roast: Die Sitzung kennt die Regeln aus ``eigenleben`` ab dem Start.
+        :param roast: Die Sitzung bekommt die Regeln, sobald sie da ist.
         """
-        from chatterdome.tui.starter import starte_lokal
-
         if self._demo_gesperrt():
             return
-
-        sitzung = ""
-        argumente: list[str] = []
         if ordner and not Path(ordner).is_dir():
-            fehler = t("notify.dir_missing", ordner=ordner)
-        else:
-            try:
-                if roast:
-                    # Die Kennung vorgeben, sonst wuesste das Menue nicht, welche
-                    # der neuen Sitzungen im Roast Mode ist.
-                    sitzung = str(uuid.uuid4())
-                    argumente = ["--session-id", sitzung, *self._regelargumente()]
-                # Die Einstellungen mitgeben: dort steht, welches Terminal genommen
-                # wird und was darin vor Claude laufen soll.
-                fehler = starte_lokal(
-                    verzeichnis=ordner,
-                    einstellungen=self._einstellungen.laden(),
-                    claude_argumente=argumente,
-                )
-            except OSError as ausnahme:
-                fehler = str(ausnahme)
+            self._sitzung_geoeffnet("", roast, t("notify.dir_missing", ordner=ordner))
+            return
+        self.notify(t("notify.session_opening"))
+        # Die Kennung vorgeben, sonst wuesste niemand, welche die neue ist.
+        self._sitzung_oeffnen(ordner, str(uuid.uuid4()), roast)
+
+    @work(thread=True, group="neue-sitzung")
+    def _sitzung_oeffnen(self, ordner: str, sitzung: str, roast: bool) -> None:
+        from chatterdome.tui.starter import starte_lokal
+
+        try:
+            # Die Einstellungen mitgeben: dort steht, welches Terminal genommen
+            # wird und was darin vor Claude laufen soll.
+            fehler = starte_lokal(
+                verzeichnis=ordner,
+                einstellungen=self._einstellungen.laden(),
+                claude_argumente=["--session-id", sitzung],
+                im_hintergrund=True,
+            )
+        except OSError as ausnahme:
+            fehler = str(ausnahme)
+        self.call_from_thread(self._sitzung_geoeffnet, sitzung, roast, fehler)
+
+    def _sitzung_geoeffnet(self, sitzung: str, roast: bool, fehler: str) -> None:
         if fehler:
             self._schreibe_log(t("log.start_failed", fehler=fehler), "error")
             self.notify(fehler, severity="error")
             return
-        if sitzung:
-            self._roast_merken(sitzung, True)
+        self._erwartet[sitzung] = Erwartet(roast, time.monotonic())
         self._schreibe_log(t("log.session_started_wit" if roast else "log.session_started"),
                            "success")
         terminal = finde(str(self._einstellungen.laden().get("terminal", "")))
@@ -2479,8 +2507,47 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):
             # Ohne Fenster sieht man vom Start nichts - also sagen, wo er laeuft.
             self.notify(t("notify.agent_in_tmux"))
             self._schreibe_log(t("notify.agent_in_tmux"))
-        self.set_timer(3.0, self.aktualisieren)
+        self.set_timer(NEUE_TAKT, self._nach_neuen_sehen)
         self.set_timer(3.5, self.namen_laden)
+
+    def _nach_neuen_sehen(self) -> None:
+        """Fragt oefter ab, solange eine gestartete Sitzung noch fehlt."""
+        jetzt = time.monotonic()
+        for sitzung, wartet in list(self._erwartet.items()):
+            if jetzt - wartet.seit > NEUE_AUFGEBEN:
+                del self._erwartet[sitzung]
+            elif jetzt - wartet.seit > NEUE_FRIST and not wartet.gemeldet:
+                # Im Hintergrund sieht niemand, dass Claude dort etwas fragt.
+                self._erwartet[sitzung] = dataclasses.replace(wartet, gemeldet=True)
+                self.notify(t("notify.session_silent"), severity="warning")
+                self._schreibe_log(t("notify.session_silent"), "warning")
+        if self._erwartet:
+            if not self._laeuft:
+                self.aktualisieren()
+            self.set_timer(NEUE_TAKT, self._nach_neuen_sehen)
+
+    def _neue_begruessen(self, bestand: Bestand) -> None:
+        """Hebt gestartete Sitzungen hervor, sobald sie im Bestand stehen."""
+        for agent in bestand.agenten:
+            if not agent.name or agent.session_id not in self._erwartet:
+                continue
+            wartet = self._erwartet.pop(agent.session_id)
+            self._neue.add(agent.session_id)
+            self._neue_zeigen()
+            self.set_timer(NEU_DAUER, partial(self._neu_vorbei, agent.session_id))
+            # Wer gerade einen Auftrag tippt, behaelt seinen Empfaenger.
+            if not self.query_one("#eingabe", Input).value:
+                self.query_one("#agenten", AgentenTabelle).waehle(agent)
+            if wartet.roast:
+                # Der Inbox-Socket steht erst, wenn der SessionStart-Hook durch ist.
+                self.set_timer(NEUE_TAKT, partial(self._roast_schicken, agent, True))
+
+    def _neu_vorbei(self, sitzung: str) -> None:
+        self._neue.discard(sitzung)
+        self._neue_zeigen()
+
+    def _neue_zeigen(self) -> None:
+        self.query_one("#agenten", AgentenTabelle).neue_zeigen(self._neue)
 
     def _handle_exception(self, error: Exception) -> None:
         """Schreibt den Traceback auf Platte, bevor der Fehlerdialog laeuft.

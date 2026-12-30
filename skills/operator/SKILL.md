@@ -253,6 +253,9 @@ Anzeigenamen, der in der Prompt-Box, im `/resume`-Picker **und in der Terminal-T
 erscheint. Nur so steht der Name im Tab. Der Hook erkennt die Vorgabe und übernimmt sie,
 statt einen zweiten Namen zu vergeben.
 
+Mit `--name-only` gibt es nur den Namen aus und startet nichts. So holt ihn die Oberfläche und ruft
+`claude` danach direkt aus ihrer Startdatei auf.
+
 ## Wo der Name sichtbar ist
 
 Beide Wege oben vergeben einen Namen, aber **sichtbar** war er lange nur bei Weg 2. Wer

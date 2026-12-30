@@ -43,6 +43,7 @@ def soll_grafik_wecken(bild_modus: str, protokoll: str | None) -> bool:
 
 def main() -> None:
     """Startet die Zentrale."""
+    umgebung.nur_aus_pfad()
     # Der Demo-Modus MUSS vor jedem Lesen von Einstellungen stehen - sonst
     # stammen Sprache und Thema schon aus dem echten Zuhause. Deshalb der
     # Blick in sys.argv, bevor argparse ueberhaupt gebaut ist.

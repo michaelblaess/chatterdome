@@ -13,8 +13,6 @@ Gespraech: in Dateien, Commits und Texten an andere hat er nichts verloren.
 
 from __future__ import annotations
 
-from pathlib import Path
-
 EIN = {
     "de": """\
 Roast Mode an: Ab jetzt nimmst Du im Chat keine Rücksicht mehr auf mich. Ich habe das selbst \
@@ -109,20 +107,6 @@ def auftrag(an: bool, sprache: str, eigene: str = "") -> str:
     if not an:
         return AUS.get(sprache, AUS["en"])
     return f"{regeln(sprache, eigene)}\n\n{QUITTUNG.get(sprache, QUITTUNG['en'])}"
-
-
-def startargumente(sprache: str, ordner: Path, eigene: str = "") -> list[str]:
-    """Claude-Argumente, mit denen eine Sitzung die Regeln von Anfang an kennt.
-
-    Als Datei, weil mehrzeiliger Text den Weg durch die .cmd-Startdatei nicht
-    uebersteht.
-
-    :raises OSError: wenn sich die Datei nicht schreiben laesst.
-    """
-    ordner.mkdir(parents=True, exist_ok=True)
-    datei = ordner / f"roast-mode.{sprache}.txt"
-    datei.write_text(regeln(sprache, eigene) + "\n", encoding="utf-8", newline="\n")
-    return ["--append-system-prompt-file", str(datei)]
 
 
 def gemerkt(werte: object) -> list[str]:

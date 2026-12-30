@@ -22,6 +22,7 @@ from chatterdome.tui.widgets.agenten_anzeige import (
     BLINK_STIL,
     GEFLAGGT,
     GETEILTER_ORDNER,
+    NEU_FARBE,
     ROAST_FARBE,
     WARTE_STIL,
     _alter,
@@ -277,6 +278,8 @@ class AgentenTabelle(Vertical):
         self._beobachtet: frozenset[str] = frozenset()
         self._roast: frozenset[str] = frozenset()
         """Sitzungen, die im Roast Mode sind."""
+        self._neue: frozenset[str] = frozenset()
+        """Eben gestartete Sitzungen, eine Weile hervorgehoben."""
         self._ordnergruppen: dict[str, list[str]] = {}
         self._absteigend = True
         self._kopf: list[str] = []
@@ -426,6 +429,11 @@ class AgentenTabelle(Vertical):
         self._roast = frozenset(sitzungen)
         self._neu_aufbauen()
 
+    def neue_zeigen(self, sitzungen: Iterable[str]) -> None:
+        """Hebt eben gestartete Sitzungen hervor."""
+        self._neue = frozenset(sitzungen)
+        self._neu_aufbauen()
+
     # -- intern ---------------------------------------------------------
 
     def _cursor_auf(self, zeile: int) -> None:
@@ -518,7 +526,7 @@ class AgentenTabelle(Vertical):
         if gleich:
             self._auswahl_wiederfinden(tabelle)
         self.query_one("#agenten-kacheln", AgentenKacheln).zeigen(
-            sichtbar, self._anzeigename, self._cursorzeile(), self._roast
+            sichtbar, self._anzeigename, self._cursorzeile(), self._roast, self._neue
         )
         self.post_message(self.Ausgewaehlt(self.markierter))
 
@@ -562,6 +570,8 @@ class AgentenTabelle(Vertical):
         )
         if a.session_id in self._roast:
             name.append(f" {t('wit.mark')}", style=f"bold {ROAST_FARBE}")
+        if a.session_id in self._neue:
+            name.append(f" {t('new.mark')}", style=f"bold {NEU_FARBE}")
         # Verwaist: laeuft, aber seit einem Tag ruehrt sich nichts. Die Ampel
         # bleibt bewusst gruen - die Sitzung KANN Auftraege annehmen, sie tut
         # nur nichts. Markiert wird deshalb das Alter, denn genau das ist der

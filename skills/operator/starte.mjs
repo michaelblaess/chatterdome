@@ -18,8 +18,14 @@
 //   node starte.mjs                   naechster freier Name
 //   node starte.mjs Patrick           bestimmter Name
 //   node starte.mjs -- --resume       alles nach -- geht an claude durch
+//   node starte.mjs --name-only       nur den Namen ausgeben, nichts starten
+//
+// --name-only braucht die Oberflaeche. Bliebe node als Vater von claude stehen und
+// fiele weg, uebernaehme die Shell davor wieder die Eingabe, waehrend claude noch
+// laeuft: jede Mausbewegung stand dann als Text im Fenster (30.12.2026).
 
 import { spawn } from 'node:child_process';
+import { writeSync } from 'node:fs';
 import { ladeNamen, ladePool } from './pool.mjs';
 import { vergibNamen } from './vergabe.mjs';
 
@@ -29,7 +35,9 @@ import { vergibNamen } from './vergabe.mjs';
 
 const argv = process.argv.slice(2);
 const trenner = argv.indexOf('--');
-const eigene = trenner === -1 ? argv : argv.slice(0, trenner);
+const vorn = trenner === -1 ? argv : argv.slice(0, trenner);
+const nurName = vorn.includes('--name-only');
+const eigene = vorn.filter((teil) => teil !== '--name-only');
 const durchreichen = trenner === -1 ? [] : argv.slice(trenner + 1);
 
 // Die Tabelle wird hier nur GELESEN und in dieser Kopie aufgeraeumt. Geschrieben
@@ -48,6 +56,12 @@ if (name) {
   }
 } else {
   name = vorschlag;
+}
+
+if (nurName) {
+  // writeSync, weil process.exit auf eine Pipe nicht wartet.
+  writeSync(1, `${name}\n`);
+  process.exit(0);
 }
 
 const claudeCmd = process.env.CLAUDE_CODE_EXECPATH || 'claude';

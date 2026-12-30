@@ -114,7 +114,7 @@ def finde(schluessel: str) -> Terminal | None:
 
 
 def startdatei(zeilen: list[str], ordner: str, endbefehl: list[str],
-               powershell: bool = False) -> Path:
+               powershell: bool = False, name: str = "") -> Path:
     """Schreibt ein Startskript und gibt dessen Pfad zurueck.
 
     :param zeilen:
@@ -127,6 +127,8 @@ def startdatei(zeilen: list[str], ordner: str, endbefehl: list[str],
         Wahr, wenn das Zielterminal PowerShell ist. Dann wird eine .ps1 mit
         PowerShell-Syntax geschrieben (``powershell -File`` lehnt eine .cmd ab),
         und die Vorbereitungsbefehle muessen ohnehin PowerShell sein.
+    :param name:
+        Agentenname fuer den SessionStart-Hook, siehe whoami.mjs.
     :returns:
         Pfad der erzeugten Datei. Jeder Aufruf bekommt eine eigene: bis
         28.09.2026 hiess sie immer ``start.cmd``, und drei Starts kurz
@@ -143,7 +145,8 @@ def startdatei(zeilen: list[str], ordner: str, endbefehl: list[str],
         start = "& " + " ".join(_zitat_ps(teil) for teil in endbefehl)
         # Stop: ohne den Ordner liefe der Agent sonst in einem fremden weiter.
         inhalt = [f"Set-Location -LiteralPath {_zitat_ps(ordner)} -ErrorAction Stop",
-                  *zeilen, start]
+                  *zeilen, *([f"$env:CLAUDE_INSTANZ_NAME = {_zitat_ps(name)}"] if name else []),
+                  start]
         # BOM (utf-8-sig), damit PowerShell 5.1 Sonderzeichen richtig liest.
         # newline="": die Zeilenenden stehen schon im String. Ohne das macht
         # der Textmodus unter Windows aus jedem \r\n ein \r\r\n.
@@ -156,13 +159,17 @@ def startdatei(zeilen: list[str], ordner: str, endbefehl: list[str],
         # cmd liest die Datei zeilenweise in der Codepage der Konsole, hierzulande
         # 850. Ohne die Umstellung fand cd keinen Ordner mit Umlaut.
         inhalt = ["@echo off", "chcp 65001 >nul",
-                  f'cd /d "{ordner.replace("%", "%%")}" || exit /b 1', *zeilen, start]
+                  f'cd /d "{ordner.replace("%", "%%")}" || exit /b 1', *zeilen,
+                  # setlocal: nach dem Ende von claude bleibt die Shell offen, und
+                  # ein zweites claude darin soll den Namen nicht erben.
+                  *(["setlocal", f'set "CLAUDE_INSTANZ_NAME={name}"'] if name else []), start]
         # newline="" wie oben - sonst landet \r\r\n in der .cmd.
         pfad.write_text("\r\n".join(inhalt) + "\r\n", encoding="utf-8", newline="")
         return pfad
 
     pfad = _neue_startdatei(ordner_, ".sh")
     inhalt = ["#!/usr/bin/env bash", f"cd -- {_zitat_posix(ordner)} || exit 1", *zeilen,
+              *([f"export CLAUDE_INSTANZ_NAME={_zitat_posix(name)}"] if name else []),
               " ".join(_zitat_posix(t) for t in endbefehl)]
     # newline="\n": eine .sh vertraegt kein CRLF, auch nicht wenn sie
     # ausnahmsweise unter Windows erzeugt wird.

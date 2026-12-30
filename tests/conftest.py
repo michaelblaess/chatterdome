@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -33,6 +34,12 @@ def _eigene_einstellungen(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Pa
     # hinterlassen - vorher landeten solche Zeilen in ~/.claude-sanctuary.
     monkeypatch.setattr(absturz, "PROTOKOLL", tmp_path / "fault.log")
     return datei
+
+
+@pytest.fixture(autouse=True)
+def _eigener_temp_ordner(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Sonst sammeln sich Startdateien im echten Temp-Ordner, rund 20 je Lauf."""
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
 
 
 @pytest.fixture(autouse=True)

@@ -14,6 +14,10 @@
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { dirname, join } from 'node:path';
 
+// Windows sucht Programme zuerst im aktuellen Ordner. Eine ssh.exe in einem fremden
+// Repo liefe sonst bei jeder Abfrage mit.
+if (process.platform === 'win32') process.env.NoDefaultCurrentDirectoryInExePath ??= '1';
+
 const HIER = dirname(fileURLToPath(import.meta.url));
 const OPERATOR = join(HIER, '..', 'skills', 'operator', 'operator.mjs');
 const STARTE = join(HIER, '..', 'skills', 'operator', 'starte.mjs');

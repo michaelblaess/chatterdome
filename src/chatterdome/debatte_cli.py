@@ -29,6 +29,7 @@ from typing import TextIO
 
 from chatterdome import haftung
 from chatterdome.debatte_ablauf import ausfuehren, laufende, rechner
+from chatterdome.kern import umgebung
 from chatterdome.kern.debatte import (
     FORMATE,
     MODELLE,
@@ -75,6 +76,7 @@ def _ausgeben(beitrag: Beitrag) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    umgebung.nur_aus_pfad()
     alten_ordner_uebernehmen()
     parser = argparse.ArgumentParser(
         description="Diskussion zwischen Agenten, moderiert von Chatterdome."
