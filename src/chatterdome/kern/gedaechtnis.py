@@ -391,7 +391,8 @@ def gedaechtnis_orte(
     eigene = projekte if projekte is not None else basis / "projects"
     kandidaten = [_eingestellter_ort(basis)]
     kandidaten += [p for p in sorted(basis.glob("memory-*")) if p.is_dir()]
-    kandidaten += [p.parent for p in sorted(eigene.glob(f"*/memory/{INDEX_NAME}"))]
+    # Auch ohne MEMORY.md: die Notizen gibt es dann trotzdem.
+    kandidaten += [p for p in sorted(eigene.glob("*/memory")) if any(p.glob("*.md"))]
 
     orte: list[Gedaechtnisort] = []
     gesehen: set[Path] = set()

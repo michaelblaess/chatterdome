@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from chatterdome.kern import sicherung
+from chatterdome.kern.gedaechtnis import gedaechtnis_orte
 from chatterdome.kern.sicherung import nur_lokal
 
 
@@ -106,3 +107,12 @@ def test_netzlaufwerk(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     ordner = _notizen(tmp_path / "memory")
     monkeypatch.setattr(sicherung, "_im_netz", lambda pfad: True)
     assert _namen(ordner) == []
+
+
+def test_projektordner_ohne_index_zaehlt_mit(tmp_path: Path) -> None:
+    ordner = _notizen(tmp_path / "projects" / "p" / "memory")
+    (ordner / "MEMORY.md").unlink()
+    (tmp_path / "projects" / "leer" / "memory").mkdir(parents=True)
+    orte = gedaechtnis_orte(claude=tmp_path)
+    assert [o.name for o in orte] == ["memory", "p"]
+    assert [(u.name, u.notizen) for u in nur_lokal((o.name, o.pfad) for o in orte)] == [("p", 2)]
