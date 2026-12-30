@@ -104,6 +104,15 @@ def _gepusht(pfad: Path) -> bool | None:
     return bool(lauf.stdout.strip()) if lauf.returncode == 0 else None
 
 
+def _mehr_als_ein_index(index: Path) -> bool:
+    """Ob in der MEMORY.md eigene Notizen stehen und nicht nur Verweise."""
+    if not index.is_file():
+        return False
+    zeilen = index.read_text(encoding="utf-8", errors="replace").splitlines()
+    return any(
+        z.strip() and not z.lstrip().startswith(("#", "---")) and "](" not in z for z in zeilen)
+
+
 def nur_lokal(orte: Iterable[tuple[str, Path]]) -> list[Ungesichert]:
     """Die Ordner, deren Notizen es nur auf diesem Rechner gibt, der groesste zuerst.
 
@@ -116,6 +125,8 @@ def nur_lokal(orte: Iterable[tuple[str, Path]]) -> list[Ungesichert]:
             # Aufgeloest: ~/.claude/memory ist oft ein Link in ein Repo.
             ziel = pfad.resolve()
             anzahl = sum(1 for d in ziel.glob("*.md") if d.name != INDEX_NAME)
+            if not anzahl and _mehr_als_ein_index(ziel / INDEX_NAME):
+                anzahl = 1
             if not anzahl or _in_der_cloud(ziel) or _im_netz(ziel):
                 continue
             if _gepusht(ziel) is False:

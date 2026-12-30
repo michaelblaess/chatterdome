@@ -24,6 +24,7 @@ import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { dirname } from 'node:path';
+import { ersteAntwort } from './ferne.mjs';
 import { aktivesMotiv, alleMotive, frischeSitzungen, setzeMotiv } from './pool.mjs';
 import { ermittleInstanzen } from './instanzen.mjs';
 import { istFremd, prozessName } from './prozess.mjs';
@@ -684,28 +685,9 @@ async function holeVonFerne(host) {
   // Ein Pfad mit ~ scheidet ganz aus: unter cmd und PowerShell ist die Tilde
   // ein gewoehnliches Zeichen, "node ~/.claude/..." endete in ERR_MODULE_NOT_FOUND.
   const versuche = ['sanctuary status --json', 'bash -lc "sanctuary status --json"'];
-  let stdout;
-  let letzterFehler = '';
-  for (const befehl of versuche) {
-    try {
-      // ConnectTimeout knapp halten: die Abfragen laufen zwar parallel, aber
-      // ein abgeschalteter Rechner verzoegert die Gesamtanzeige um genau diese
-      // Spanne. Gemessen mit dem offline dell - 8 s Timeout ergaben 8,8 s
-      // Gesamtlaufzeit, obwohl lokal und senza laengst geantwortet hatten.
-      ({ stdout } = await execFileAsync(
-        'ssh',
-        ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', host, befehl],
-        { timeout: 20000, maxBuffer: 8 * 1024 * 1024 },
-      ));
-      break;
-    } catch (e) {
-      // ssh meldet "Connection refused"/"timed out" auf stderr, execFile packt
-      // das in e.stderr - die erste Zeile davon ist die brauchbare Auskunft.
-      letzterFehler = (e.stderr || e.message || '').split('\n')[0].trim();
-      // Ist der Rechner gar nicht da, bringt der zweite Anlauf nichts.
-      if (/connect|timed out|refused|resolve/i.test(letzterFehler)) break;
-    }
-  }
+  const { stdout, fehler: letzterFehler } = await ersteAntwort('ssh', versuche.map(
+    (befehl) => ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', host, befehl],
+  ));
   if (!stdout) {
     return ohneAntwort(host, letzterFehler || 'nicht erreichbar');
   }
