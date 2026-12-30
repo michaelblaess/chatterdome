@@ -39,6 +39,12 @@ class Quelle(Protocol):
         """
         ...
 
+    def verlauf_mit_fehler(
+        self, name: str, *, session_id: str = "", seit: str = ""
+    ) -> tuple[list[Auftrag], str]:
+        """Wie ``verlauf``, dazu die Fehlermeldung - leer, wenn die Abfrage gelang."""
+        ...
+
     def bestandsverlauf(self, grenze: int = 0) -> Busbestand:
         """Der gesamte Bus, nicht auf einen Agenten eingeschraenkt.
 

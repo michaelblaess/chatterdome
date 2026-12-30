@@ -28,6 +28,7 @@ from chatterdome.kern.modelle import (
     Bestand,
     Busbestand,
     Ereignis,
+    Limits,
     Namenspool,
 )
 from chatterdome.kern.steuerzeichen import bereinigt
@@ -38,6 +39,10 @@ ZEITGRENZE = 25.0
 UPDATE_GRENZE = 300.0
 """Sekunden fuer die Aktualisierung. Ein Paketmanager laedt herunter, entpackt
 und schreibt - mit 25 Sekunden waere jeder zweite Lauf ein falscher Fehlschlag."""
+
+
+ZEILE_ZU_LANG = 206
+"""``ERROR_FILENAME_EXCED_RANGE``: mehr als 32.767 Zeichen in der Befehlszeile."""
 
 
 def _repo_wurzel() -> Path:
@@ -90,7 +95,7 @@ class LokaleQuelle:
             args.append("--tokens")
         roh, fehler = self._json(args)
         if roh is None:
-            return Bestand(rechner=_rechnername(), zeit="", fehler=[fehler])
+            return Bestand(rechner=_rechnername(), zeit="", fehler=[fehler], vollstaendig=False)
         return self._bestand_aus(roh)
 
     @staticmethod
@@ -105,6 +110,9 @@ class LokaleQuelle:
         Bei Mesh ist ``rechner`` also eine Liste und ``instanzen`` fehlt oben
         ganz. Wer nur den lokalen Fall liest, bekommt im Mesh-Betrieb still
         eine leere Liste - genau das ist passiert.
+
+        Eine leere Instanzliste heisst nur dann "es laeuft nichts", wenn weder
+        ``unvollstaendig`` gesetzt ist noch der Zweig einen Fehler traegt.
         """
         zeit = str(roh.get("zeit", ""))
         zweige = roh.get("rechner")
@@ -117,17 +125,32 @@ class LokaleQuelle:
             eigenes_system = ""
             anmeldung = ""
             claude = ""
+            limits: Limits | None = None
+            ausgefallen: set[str] = set()
+            vollstaendig = True
             for zweig in zweige:
                 name = str(zweig.get("rechner") or zweig.get("host") or "?")
                 system = str(zweig.get("system") or "")
                 if system:
                     systeme[name] = system
+                instanzen = zweig.get("instanzen") or []
+                fehlt = bool(zweig.get("unvollstaendig")) or bool(
+                    zweig.get("fehler") and not instanzen
+                )
+                if fehlt:
+                    # Beide Bezeichnungen: ein Zweig ohne Antwort kennt oft nur
+                    # den Hostnamen aus der Mesh-Liste.
+                    ausgefallen |= {
+                        str(zweig[k]).upper() for k in ("rechner", "host") if zweig.get(k)
+                    }
                 if name.upper() == hier:
+                    vollstaendig = not fehlt
+                    limits = _limits(zweig.get("limits"))
                     eigenes_system = system
                     anmeldung = str(zweig.get("anmeldung") or "")
                     claude = str(zweig.get("claudeVersion") or "")
                 agenten.extend(
-                    LokaleQuelle._agent(e, name, system) for e in zweig.get("instanzen", [])
+                    LokaleQuelle._agent(e, name, system) for e in instanzen
                 )
                 if zweig.get("fehler"):
                     probleme.append(f"{zweig.get('host', name)}: {zweig['fehler']}")
@@ -140,6 +163,9 @@ class LokaleQuelle:
                 anmeldung=anmeldung,
                 claude_version=claude,
                 systeme=systeme,
+                vollstaendig=vollstaendig,
+                ausgefallen=ausgefallen,
+                limits=limits,
             )
 
         name = str(zweige or _rechnername())
@@ -148,17 +174,20 @@ class LokaleQuelle:
             rechner=name,
             zeit=zeit,
             agenten=[LokaleQuelle._agent(e, name, system) for e in roh.get("instanzen", [])],
-            fehler=[str(p) for p in roh.get("fehler", []) if p],
+            fehler=_als_liste(roh.get("fehler")),
             system=system,
             anmeldung=str(roh.get("anmeldung") or ""),
             claude_version=str(roh.get("claudeVersion") or ""),
             systeme={name: system} if system else {},
+            vollstaendig=not roh.get("unvollstaendig"),
+            ausgefallen={name.upper()} if roh.get("unvollstaendig") else set(),
+            limits=_limits(roh.get("limits")),
         )
 
     def namen(self) -> Namenspool:
-        roh, _fehler = self._json(["names", "--json"])
+        roh, fehler = self._json(["names", "--json"])
         if roh is None:
-            return Namenspool()
+            return Namenspool(fehler=fehler)
         return Namenspool(
             motiv=str(roh.get("motiv", "")),
             namen=[str(n) for n in roh.get("namen", [])],
@@ -168,6 +197,15 @@ class LokaleQuelle:
         )
 
     def verlauf(self, name: str, *, session_id: str = "", seit: str = "") -> list[Auftrag]:
+        return self.verlauf_mit_fehler(name, session_id=session_id, seit=seit)[0]
+
+    def verlauf_mit_fehler(
+        self, name: str, *, session_id: str = "", seit: str = ""
+    ) -> tuple[list[Auftrag], str]:
+        """Wie ``verlauf``, dazu der Grund, wenn nichts zu lesen war.
+
+        Ohne ihn sieht eine gescheiterte Abfrage aus wie "noch keine Auftraege".
+        """
         befehl = ["history", name, "--json"]
         # Der Name allein genuegt nicht, er wird neu vergeben. Ohne Sitzung
         # stand unter "Charlene" der Verlauf aller frueheren Traeger.
@@ -175,10 +213,10 @@ class LokaleQuelle:
             befehl += ["--session", session_id]
             if seit:
                 befehl += ["--since", seit]
-        roh, _fehler = self._json(befehl)
+        roh, fehler = self._json(befehl)
         if roh is None:
-            return []
-        return [self._auftrag(e) for e in roh.get("auftraege", [])]
+            return [], fehler
+        return [self._auftrag(e) for e in roh.get("auftraege", [])], ""
 
     def bestandsverlauf(self, grenze: int = 0) -> Busbestand:
         """Alles, was im Bus dieses Rechners liegt.
@@ -326,6 +364,10 @@ class LokaleQuelle:
             return "", str(roh.get("ausgabe") or "Aktualisierung fehlgeschlagen")
         return str(roh.get("version", "")), ""
 
+    def melden(self, titel: str, text: str, grenze: float = ZEITGRENZE) -> str:
+        """Schickt eine Meldung aufs Handy, siehe ``kern.meldung``."""
+        return self._lauf(["notify", titel, text], grenze)[1]
+
     # -- intern ---------------------------------------------------------
 
     def _lauf(
@@ -355,8 +397,13 @@ class LokaleQuelle:
                 timeout=grenze,
                 check=False,
             )
-        except FileNotFoundError:
+        except FileNotFoundError as ausnahme:
+            # Windows meldet auch eine zu lange Befehlszeile als "nicht gefunden".
+            if getattr(ausnahme, "winerror", None) == ZEILE_ZU_LANG:
+                return None, "Der Text ist zu lang für die Befehlszeile."
             return None, f"Befehl nicht gefunden: {' '.join(self._befehl)}"
+        except OSError as ausnahme:
+            return None, f"Befehl nicht gestartet: {ausnahme}"
         except subprocess.TimeoutExpired:
             return None, f"Zeitueberschreitung nach {grenze:.0f} s"
         if lauf.returncode != 0:
@@ -375,9 +422,12 @@ class LokaleQuelle:
         if lauf is None:
             return None, fehler
         try:
-            return bereinigt(json.loads(lauf.stdout)), ""
+            roh = json.loads(lauf.stdout)
         except json.JSONDecodeError as ausnahme:
             return None, f"Antwort ist kein JSON: {ausnahme}"
+        if not isinstance(roh, dict):
+            return None, "Antwort ist kein JSON-Objekt"
+        return bereinigt(roh), ""
 
     def _still(self, args: list[str]) -> str:
         """Fuehrt ein Kommando aus, dessen Ausgabe nicht gebraucht wird."""
@@ -408,6 +458,7 @@ class LokaleQuelle:
             cwd=str(e.get("cwd") or ""),
             nach_compact=bool(e.get("nachCompact", False)),
             erreichbar=bool(e.get("erreichbar", True)),
+            wartet_auf=str(e.get("wartetAuf") or ""),
         )
 
     @staticmethod
@@ -473,6 +524,32 @@ STACKZEILE = re.compile(r"^at\s")
 
 FEHLERZEILE = re.compile(r"\w*(Error|Exception)\s*:")
 """Die Zeile, die den Fehler BENENNT: ``Error:``, ``TypeError:``, ``ValueError:``."""
+
+
+def _als_liste(roh: Any) -> list[str]:
+    """Fehlertexte, gleich ob als einzelner Text oder als Liste gemeldet."""
+    return [str(p) for p in (roh if isinstance(roh, list) else [roh]) if p]
+
+
+def _limits(roh: Any) -> Limits | None:
+    """Die Abo-Grenzen aus der Statusabfrage, None wenn keine gemeldet sind."""
+    if not isinstance(roh, dict):
+        return None
+
+    def prozent(schluessel: str) -> float | None:
+        wert = roh.get(schluessel)
+        # bool ist in Python eine Zahl, hier waere es ein Formatfehler.
+        if isinstance(wert, bool) or not isinstance(wert, int | float):
+            return None
+        return float(wert)
+
+    return Limits(
+        fuenf_stunden=prozent("fuenfStunden"),
+        fuenf_stunden_bis=int(prozent("fuenfStundenBis") or 0),
+        sieben_tage=prozent("siebenTage"),
+        sieben_tage_bis=int(prozent("siebenTageBis") or 0),
+        stand=str(roh.get("stand") or ""),
+    )
 
 
 def _ohne_farbe(text: str) -> str:

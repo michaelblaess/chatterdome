@@ -38,7 +38,7 @@ from __future__ import annotations
 import statistics as stat
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta, tzinfo
 from pathlib import Path
 
 from chatterdome.kern.modelle import (
@@ -49,8 +49,7 @@ from chatterdome.kern.modelle import (
 from chatterdome.kern.transkripte import (
     Anfrage,
     _zeitpunkt,
-    lies_anfragen,
-    lies_namen,
+    lies_bestand,
 )
 
 FENSTER_TAGE = 14
@@ -59,6 +58,13 @@ Terminaldiagramm, ohne dass die Achsenbeschriftung ueberlappt."""
 
 LANGE_SITZUNG_STUNDEN = 24.0
 """Ab wann eine Sitzung in der Fruehwarnung als langlebig gilt."""
+
+ORTSZONE: tzinfo | None = None
+"""Die Zeitzone der Tagesgrenzen. None heisst: die des Rechners.
+
+Die Transkripte tragen UTC. Bis zum 30.12.2026 galten deshalb UTC-Tage, und was
+kurz nach Mitternacht lief, stand unter dem Vortag. Gesetzt wird der Wert nur in
+Tests - unter Windows laesst sich die Zone eines Prozesses nicht umstellen."""
 
 # Die Koerbe der Sitzungsdauer. Grenzen in Stunden, offen nach oben.
 ALTERSKOERBE: tuple[tuple[str, float, float], ...] = (
@@ -82,8 +88,7 @@ LIEGEKOERBE: tuple[tuple[str, float, float], ...] = (
 # ---------------------------------------------------------------------------
 #
 # Das Auffinden und Zerlegen der Transkripte liegt seit dem 24.08.2026 in
-# ``kern/transkripte.py``. Hier stehen nur noch die Verdichtungen. Die Namen
-# werden weiter exportiert, damit Bestandscode und Tests unveraendert laufen.
+# ``kern/transkripte.py``. Hier stehen nur noch die Verdichtungen.
 
 # ---------------------------------------------------------------------------
 # Verdichtungen
@@ -242,6 +247,16 @@ class Statistik:
         return self.subagent_anfragen / self.anfragen_gesamt if self.anfragen_gesamt else 0.0
 
 
+def _ortstag(ts: datetime) -> date:
+    return ts.astimezone(ORTSZONE).date()
+
+
+def _mitternacht(tag: date) -> datetime:
+    """Der Beginn eines Kalendertages in Ortszeit, mit dem Versatz dieses Tages."""
+    beginn = datetime.combine(tag, datetime.min.time(), tzinfo=ORTSZONE)
+    return beginn if ORTSZONE is not None else beginn.astimezone()
+
+
 def _median(werte: list[float]) -> float:
     return stat.median(werte) if werte else 0.0
 
@@ -275,14 +290,19 @@ def hoechste_gleichzeitigkeit(spannen_liste: list[Sitzungsspanne], tag: date) ->
     Die Zahl ist rueckwirkend aus den Transkripten zu haben - es musste dafuer
     nie etwas mitgeschrieben werden.
     """
-    beginn = datetime.combine(tag, datetime.min.time(), tzinfo=UTC)
-    ende = beginn + timedelta(days=1)
+    beginn = _mitternacht(tag)
+    # Nicht 24 Stunden weiter: am Tag der Zeitumstellung sind es 23 oder 25.
+    ende = _mitternacht(tag + timedelta(days=1))
     punkte: list[tuple[datetime, int]] = []
     for s in spannen_liste:
         if s.beginn is None or s.ende is None or s.ende < beginn or s.beginn >= ende:
             continue
-        punkte.append((max(s.beginn, beginn), 1))
-        punkte.append((min(s.ende, ende), -1))
+        auf = max(s.beginn, beginn)
+        # Mindestens ein Augenblick: eine Sitzung mit einer einzigen Anfrage hat
+        # die Laenge null und schloesse sonst, bevor sie geoeffnet ist.
+        zu = max(min(s.ende, ende), auf + timedelta(microseconds=1))
+        punkte.append((auf, 1))
+        punkte.append((zu, -1))
     if not punkte:
         return 0
     # Bei gleichem Zeitpunkt zuerst schliessen (-1 vor +1), sonst zaehlt eine
@@ -316,7 +336,7 @@ def tagesreihe(
 
     sitzungen_je_tag: defaultdict[date, set[str]] = defaultdict(set)
     for a in anfragen:
-        d = a.ts.date()
+        d = _ortstag(a.ts)
         eintrag = werte.get(d)
         if eintrag is None:
             continue
@@ -398,7 +418,7 @@ def bustage(auftraege: list[Auftrag], *, von: date, bis: date) -> list[Bustag]:
         wann = _auftragszeit(a.erstellt)
         if wann is None:
             continue
-        eintrag = werte.get(wann.date())
+        eintrag = werte.get(_ortstag(wann))
         if eintrag is None:
             continue
         if a.zustand in OFFENE_ZUSTAENDE:
@@ -510,12 +530,11 @@ def lade_statistik(
 
     start = monotonic()
     bezug = jetzt or datetime.now(UTC)
-    bis = bezug.date()
+    bis = _ortstag(bezug)
     von = bis - timedelta(days=tage - 1)
-    grenze = datetime.combine(von, datetime.min.time(), tzinfo=UTC)
+    grenze = _mitternacht(von)
 
-    alle = list(lies_anfragen(projekte))
-    namen = lies_namen(projekte)
+    alle, namen = lies_bestand(projekte)
     # Spannen ueber ALLE Anfragen bilden, dann filtern: eine Sitzung, die vor
     # dem Fenster begann und hineinreicht, haette sonst einen falschen Beginn
     # und damit eine zu kurze Dauer.

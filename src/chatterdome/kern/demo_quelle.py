@@ -15,7 +15,15 @@ from chatterdome.i18n import t
 from chatterdome.kern import demo_texte
 from chatterdome.kern.demo_daten import arbeitsordner, sitzung
 from chatterdome.kern.demo_texte import CLAUDE_VERSION, RECHNER_SYSTEME, sprache
-from chatterdome.kern.modelle import Agent, Auftrag, Bestand, Busbestand, Ereignis, Namenspool
+from chatterdome.kern.modelle import (
+    Agent,
+    Auftrag,
+    Bestand,
+    Busbestand,
+    Ereignis,
+    Limits,
+    Namenspool,
+)
 from chatterdome.kern.umgebung import DEMO_RECHNER
 
 _BUS: dict[str, list[tuple[str, str, str, str, str, int]]] = {
@@ -93,6 +101,7 @@ class DemoQuelle:
         return Agent(
             name=vorlage.name,
             status=vorlage.status,
+            wartet_auf=vorlage.wartet_auf,
             rechner=vorlage.rechner,
             pid=4000 + len(vorlage.name) * 97,
             session_id=sitzung(vorlage.name),
@@ -142,6 +151,13 @@ class DemoQuelle:
             system=RECHNER_SYSTEME[DEMO_RECHNER],
             anmeldung=_stempel(self._start + timedelta(days=27)),
             claude_version=CLAUDE_VERSION,
+            limits=Limits(
+                fuenf_stunden=42,
+                fuenf_stunden_bis=int((self._start + timedelta(hours=2, minutes=20)).timestamp()),
+                sieben_tage=63,
+                sieben_tage_bis=int((self._start + timedelta(days=3)).timestamp()),
+                stand=_stempel(self._start),
+            ),
             systeme=dict(RECHNER_SYSTEME) if mesh else {DEMO_RECHNER: "Windows 11"},
         )
 
@@ -160,6 +176,11 @@ class DemoQuelle:
     def verlauf(self, name: str, *, session_id: str = "", seit: str = "") -> list[Auftrag]:
         with self._sperre:
             return [a for a in self._auftraege if name in (a.von, a.an)]
+
+    def verlauf_mit_fehler(
+        self, name: str, *, session_id: str = "", seit: str = ""
+    ) -> tuple[list[Auftrag], str]:
+        return self.verlauf(name, session_id=session_id, seit=seit), ""
 
     def bestandsverlauf(self, grenze: int = 0) -> Busbestand:
         with self._sperre:

@@ -11,19 +11,23 @@ Oberflaeche (Terminalwahl, Startdatei), und der Kern kennt keine Oberflaeche.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import platform
 import shutil
 import sqlite3
 import subprocess
+import sys
 import threading
 import time
+import uuid
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
+from chatterdome.kern import absturz
 from chatterdome.kern.debatte import (
     Beitrag,
     BusKanal,
@@ -37,7 +41,8 @@ from chatterdome.kern.debatte import (
 )
 from chatterdome.kern.diskussionsarchiv import Diskussionsarchiv
 from chatterdome.kern.lokale_quelle import LokaleQuelle
-from chatterdome.kern.prozessbaum import fenster_beenden
+from chatterdome.kern.modelle import Bestand
+from chatterdome.kern.prozessbaum import baum_beenden, fenster_beenden, pid_mit_argument
 from chatterdome.kern.transkripte import claude_anfragen_ab, claude_transkript
 from chatterdome.kern.umgebung import EIGENE_KONSOLE
 from chatterdome.tui.starter import saubere_umgebung, starte_lokal
@@ -47,6 +52,12 @@ STARTFRIST = 120.0
 
 ANLAUF = 15.0
 """Nach dem Auftauchen: Zeit fuer SessionStart-Hook und Inbox-Socket."""
+
+BLICK = 3.0
+"""Sekunden zwischen zwei Blicken in den Bestand, solange Sitzungen anlaufen."""
+
+NACHFRIST = 20.0
+"""So lange sucht das Aufraeumen nach einer Sitzung, die noch nie zu sehen war."""
 
 ZUSAMMENFASSUNG_FRIST = 240.0
 """Sekunden fuer den einmaligen Aufruf, der die Diskussion zusammenfasst."""
@@ -62,9 +73,10 @@ class Ergebnis:
 
     diskussion: Diskussion
     protokoll: Path | None = None
-    """Die abgelegte Markdown-Datei, None wenn der Ablauf vor dem Start scheiterte."""
+    """Die abgelegte Markdown-Datei, None ohne einen einzigen Beitrag."""
     fehler: str = ""
-    """Warum der Ablauf gar nicht erst in die Diskussion kam."""
+    """Warum der Ablauf nicht in die Diskussion kam oder mittendrin abbrach. Im zweiten
+    Fall steht daneben auch ein ``protokoll``."""
 
 
 def rechner() -> str:
@@ -84,29 +96,53 @@ def ablage() -> Path:
     return ordner
 
 
-def modelle(quelle: LokaleQuelle) -> dict[str, str]:
-    """Kleingeschriebener Agentenname auf das Modell, mit dem er laeuft, soweit bekannt."""
-    return {a.name.lower(): a.modell for a in quelle.bestand().agenten if a.modell}
-
-
 def laufende(quelle: LokaleQuelle) -> dict[str, str]:
     """Laufende Agenten als Sitzungskennung auf Namen."""
     return {a.session_id: a.name for a in quelle.bestand().agenten if a.session_id}
 
 
-def warte_auf_neue(quelle: LokaleQuelle, vorher: set[str], anzahl: int) -> list[str]:
-    """Wartet, bis ``anzahl`` neue Sitzungen im Bestand stehen. Liefert deren Namen.
+@dataclass
+class Start:
+    """Eine selbst gestartete Sitzung.
 
-    Die Namen vergibt der SessionStart-Hook. Welche Sitzung neu ist, verraet
-    nur der Vergleich mit dem Stand vor dem Start.
+    Die Kennung vergibt der Ablauf (``claude --session-id``) und erkennt die Sitzung
+    allein daran. Bis zum 30.12.2026 galt als eigene, was seit dem Start neu im
+    Bestand stand - auch ein Fenster, das der Anwender nebenbei geoeffnet hatte. Das
+    wurde dann mit zur Diskussion gezwungen und am Ende beendet.
+    """
+
+    wunsch: str = ""
+    """Der gewuenschte Name, leer fuer "aus dem Pool"."""
+    kennung: str = field(default_factory=lambda: str(uuid.uuid4()))
+    name: str = ""
+    """Der tatsaechlich vergebene Name, leer solange die Sitzung nie zu sehen war."""
+
+
+def erfassen(quelle: LokaleQuelle, starts: list[Start]) -> Bestand:
+    """Traegt die Namen der Sitzungen ein, die im Bestand stehen.
+
+    Ein Name, der einmal da war, bleibt: eine gescheiterte Abfrage ist kein
+    Beleg dafuer, dass die Sitzung weg ist.
+    """
+    bestand = quelle.bestand()
+    namen = {a.session_id: a.name for a in bestand.agenten if a.session_id}
+    for start in starts:
+        start.name = namen.get(start.kennung, start.name)
+    return bestand
+
+
+def warte_auf(quelle: LokaleQuelle, starts: list[Start], stopp: threading.Event) -> bool:
+    """Wartet, bis alle gestarteten Sitzungen im Bestand stehen.
+
+    :returns: False nach ``STARTFRIST`` oder einem Stopp.
     """
     ende = time.monotonic() + STARTFRIST
-    neue: dict[str, str] = {}
-    while len(neue) < anzahl and time.monotonic() < ende:
-        neue = {s: n for s, n in laufende(quelle).items() if s not in vorher}
-        if len(neue) < anzahl:
-            time.sleep(3)
-    return list(neue.values())
+    while True:
+        erfassen(quelle, starts)
+        if all(s.name for s in starts):
+            return True
+        if time.monotonic() >= ende or stopp.wait(BLICK):
+            return False
 
 
 def ohne_kontext(ordner: Path, *, hooks: bool = True) -> tuple[list[str], dict[str, str]]:
@@ -179,25 +215,38 @@ def claude_einmal(auftrag: str, ordner: Path, modell: str = "") -> tuple[str, st
     if modell:
         befehl += ["--model", modell]
     try:
-        lauf = subprocess.run(  # fester Befehl, keine Shell
+        prozess = subprocess.Popen(  # fester Befehl, keine Shell
             befehl,
-            input=auftrag,
-            capture_output=True,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
             encoding="utf-8",
             errors="replace",
             env={**saubere_umgebung(), **umgebung},
             cwd=str(ordner),
             creationflags=EIGENE_KONSOLE,
-            timeout=ZUSAMMENFASSUNG_FRIST,
-            check=False,
+            start_new_session=sys.platform != "win32",
         )
-    except (OSError, subprocess.TimeoutExpired) as fehler:
+    except OSError as fehler:
         return "", str(fehler), Verbrauch()
-    if lauf.returncode != 0:
-        grund = (lauf.stderr or lauf.stdout).strip()[:500] or f"Exit-Code {lauf.returncode}"
+    try:
+        ausgabe, fehlerausgabe = prozess.communicate(auftrag, timeout=ZUSAMMENFASSUNG_FRIST)
+    except subprocess.TimeoutExpired:
+        # Nicht subprocess.run mit timeout: das beendet nur den Wrapper claude.CMD
+        # und wartet dann auf das Programm darunter, bis es von selbst fertig ist.
+        return "", f"Zeitüberschreitung nach {ZUSAMMENFASSUNG_FRIST:.0f} s", Verbrauch()
+    except OSError as fehler:
+        return "", str(fehler), Verbrauch()
+    finally:
+        if prozess.poll() is None:
+            baum_beenden(prozess)
+            with contextlib.suppress(subprocess.TimeoutExpired, OSError, ValueError):
+                prozess.communicate(timeout=5)
+    if prozess.returncode != 0:
+        grund = (fehlerausgabe or ausgabe).strip()[:500] or f"Exit-Code {prozess.returncode}"
         return "", grund, Verbrauch()
-    text, verbrauch = _json_antwort(lauf.stdout)
+    text, verbrauch = _json_antwort(ausgabe)
     return text, "", verbrauch
 
 
@@ -238,51 +287,48 @@ class Verbrauchszaehler:
         return summe
 
 
-def namen_zuordnen(wunsch: list[str], vergeben: list[str]) -> list[str]:
-    """Ordnet den gestarteten Sitzungen ihre Plaetze zu.
+def aufraeumen(quelle: LokaleQuelle, starts: list[Start]) -> list[str]:
+    """Beendet die selbst gestarteten Sitzungen samt ihrem Fenster, und nur die.
 
-    :param wunsch: je Start der gewuenschte Name, leer fuer "aus dem Pool".
-    :param vergeben: die Namen, die tatsaechlich im Bestand auftauchten.
-    :returns: je Start der vergebene Name, in der Reihenfolge von ``wunsch``.
+    Gesucht wird ueber die Kennung, nie ueber den Namen. Erst das ganze Fenster,
+    weil ``stop`` allein unter Windows die Mausverfolgung eingeschaltet laesst,
+    siehe ``kern.prozessbaum``. Findet sich die Startdatei nicht, bleibt ``stop``
+    als Rueckfall. Das kennt nur Namen, deshalb nur bei einem eindeutigen.
 
-    Wer seinen Wunschnamen bekommen hat, behaelt ihn. Die uebrigen Namen gehen
-    der Reihe nach an die uebrigen Plaetze - auch an einen Wunsch, den der
-    Pool nicht erfuellt hat, dann uebernimmt eben ein anderer Name die Rolle.
-    """
-    frei = list(vergeben)
-    ergebnis = [""] * len(wunsch)
-    for i, name in enumerate(wunsch):
-        treffer = next((v for v in frei if name and v.lower() == name.lower()), None)
-        if treffer is not None:
-            ergebnis[i] = treffer
-            frei.remove(treffer)
-    for i in range(len(wunsch)):
-        if not ergebnis[i] and frei:
-            ergebnis[i] = frei.pop(0)
-    return ergebnis
-
-
-def aufraeumen(quelle: LokaleQuelle, namen: list[str]) -> list[str]:
-    """Beendet die selbst gestarteten Sitzungen samt ihrem Fenster.
-
-    Erst das ganze Fenster, weil ``stop`` allein unter Windows die
-    Mausverfolgung eingeschaltet laesst, siehe ``kern.prozessbaum``. Findet
-    sich die Startdatei nicht, bleibt ``stop`` als Rueckfall.
+    Eine Sitzung, die noch nie zu sehen war, bekommt ``NACHFRIST`` Sekunden: ihr
+    Fenster ist offen, und nach dem Ablauf wuesste niemand mehr, dass es uns gehoert.
 
     :returns: je Sitzung, die sich nicht beenden liess, eine Meldung.
     """
-    if not namen:
+    if not starts:
         return []
+    ende = time.monotonic() + NACHFRIST
+    bestand = erfassen(quelle, starts)
+    while time.monotonic() < ende and not (
+        bestand.vollstaendig and all(s.name for s in starts)
+    ):
+        time.sleep(BLICK)
+        bestand = erfassen(quelle, starts)
+
     meldungen: list[str] = []
-    pids = {a.name.lower(): a.pid for a in quelle.bestand().agenten if a.pid}
-    for name in namen:
-        pid = pids.get(name.lower())
-        grund = fenster_beenden(pid) if pid else "PID unbekannt"
+    for start in starts:
+        agent = next((a for a in bestand.agenten if a.session_id == start.kennung), None)
+        if agent is None and start.name and bestand.vollstaendig:
+            continue  # lief und ist schon beendet
+        name = start.name or start.wunsch or "Neue Sitzung"
+        pid = agent.pid if agent is not None and agent.pid else pid_mit_argument(start.kennung)
+        grund = fenster_beenden(pid) if pid else "nicht im Bestand aufgetaucht"
         if not grund:
             continue
-        fehler = quelle.stoppen(name)
-        if fehler:
-            meldungen.append(f"{name}: {grund}; {fehler}")
+        gleiche = [a for a in bestand.agenten if agent is not None and a.name == agent.name
+                   and a.rechner == agent.rechner]
+        if agent is not None and len(gleiche) == 1 and bestand.vollstaendig:
+            fehler = quelle.stoppen(agent.name)
+            if not fehler:
+                continue
+            grund = f"{grund}; {fehler}"
+        meldungen.append(f"{name}: {grund} - das Fenster bitte von Hand schließen, falls es "
+                         "noch offen ist")
     return meldungen
 
 
@@ -325,13 +371,21 @@ def ausfuehren(
     stopp = stopp or threading.Event()
     archiv = archiv or Diskussionsarchiv()
     zaehler = zaehler or Verbrauchszaehler()
-    wiederbeleben = wiederbeleben or []
+    eigener = rechner()
     ordner = ablage()
-    gestartet: list[str] = []
+    starts: list[Start] = []
+    datei: Path | None = None
     basis = diskussion.verbrauch
     if not diskussion.beginn:
         diskussion.beginn = datetime.now().isoformat(timespec="seconds")
         diskussion.ohne_kontext = ohne_eigenen_kontext
+
+    def hier(teilnehmer: Teilnehmer) -> bool:
+        return not teilnehmer.rechner or teilnehmer.rechner.upper() == eigener
+
+    # Ein Fenster geht nur auf diesem Rechner auf. Einen fernen Teilnehmer hier
+    # unter seinem Namen zu starten, waere eine andere Sitzung.
+    wieder = [t for t in wiederbeleben or [] if hier(t)]
 
     def sichern(protokoll_pfad: str = "") -> None:
         # Das Archiv darf die Diskussion nie aufhalten - ein Fehler wird gemeldet.
@@ -339,6 +393,17 @@ def ausfuehren(
             archiv.speichern(diskussion, protokoll_pfad)
         except (sqlite3.Error, OSError) as fehler:
             melden(f"Archiv: {fehler}")
+
+    def ablegen() -> None:
+        """Schreibt das Protokoll. Mehrfach gerufen, immer in dieselbe Datei."""
+        nonlocal datei
+        ziel = datei or protokoll or ordner / f"{datetime.now():%Y%m%d-%H%M%S}.md"
+        try:
+            ziel.write_text(als_markdown(diskussion), encoding="utf-8", newline="\n")
+            datei = ziel
+        except OSError as fehler:
+            melden(f"Protokoll: {fehler}")
+        sichern(str(datei or ""))
 
     def nach_beitrag(beitrag: Beitrag) -> None:
         diskussion.verbrauch = basis + zaehler.stand()
@@ -348,91 +413,134 @@ def ausfuehren(
         if beim_verbrauch is not None:
             beim_verbrauch(diskussion.verbrauch)
 
-    def modelle_merken() -> None:
-        bekannt = modelle(quelle)
+    def sitzungen_merken() -> None:
+        """Modell und Sitzungskennung aus dem Bestand, soweit er sie kennt."""
+        eigene = [a for a in quelle.bestand().agenten if a.rechner.upper() == eigener]
+        nach_kennung = {a.session_id: a for a in eigene if a.session_id}
+        nach_name = {a.name.lower(): a for a in eigene}
+        frisch = {s.kennung for s in starts}
         for teilnehmer in diskussion.teilnehmer:
-            teilnehmer.modell = bekannt.get(teilnehmer.name.lower(), teilnehmer.modell)
+            if not hier(teilnehmer):
+                continue
+            agent = (nach_kennung.get(teilnehmer.sitzung) if teilnehmer.sitzung in frisch
+                     else nach_name.get(teilnehmer.name.lower()))
+            if agent is not None:
+                teilnehmer.modell = agent.modell or teilnehmer.modell
+                teilnehmer.sitzung = agent.session_id or teilnehmer.sitzung
 
-    try:
-        wunsch = [t.name for t in wiederbeleben] + [""] * len(neu)
-        if wunsch:
-            vorher = set(laufende(quelle))
-            # Ohne Vorbereitung braucht niemand die Websuche - beim Fortsetzen
-            # steht sie schon im Protokoll.
-            ohne_web = not diskussion.recherche or diskussion.gespielte_runden > 0
-            for name in wunsch:
-                argumente, umgebung = ohne_kontext(ordner) if ohne_eigenen_kontext else ([], {})
-                if diskussion.modell:
-                    argumente = [*argumente, "--model", diskussion.modell]
-                if ohne_web:
-                    # Bei frischen Sitzungen hart gesperrt, bei laufenden Agenten
-                    # bleibt es bei der Bitte in der Anweisung.
-                    argumente = [*argumente, "--disallowedTools", "WebSearch", "WebFetch"]
-                fehler = starte_lokal(
-                    name, verzeichnis=str(ordner), claude_argumente=argumente, umgebung=umgebung
-                )
-                if fehler:
-                    return Ergebnis(diskussion, fehler=f"Start fehlgeschlagen: {fehler}")
-            melden(f"{len(wunsch)} Sitzung(en) gestartet, warte auf die Namen ...")
-            gestartet = warte_auf_neue(quelle, vorher, len(wunsch))
-            if len(gestartet) < len(wunsch):
-                return Ergebnis(diskussion, fehler=(
-                    f"Nach {STARTFRIST:.0f} s erst {len(gestartet)} von {len(wunsch)} "
-                    "Sitzungen im Bestand."
-                ))
-            # Kurz warten, damit Hook und Inbox-Socket stehen - aber abbrechbar.
-            if stopp.wait(ANLAUF):
-                diskussion.ende = endegrund("discussion.end_stopped", "von Hand gestoppt")
-                return Ergebnis(diskussion, fehler="Vor dem Start gestoppt.")
-            zugeordnet = namen_zuordnen(wunsch, gestartet)
-            for teilnehmer, name in zip(wiederbeleben, zugeordnet, strict=False):
-                if name.lower() != teilnehmer.name.lower():
-                    melden(f"{name} übernimmt für {teilnehmer.name}")
-                    teilnehmer.name = name
-            diskussion.teilnehmer = diskussion.teilnehmer + [
-                Teilnehmer(name, t.rolle, t.seite)
-                for name, t in zip(zugeordnet[len(wiederbeleben):], neu, strict=True)
-            ]
+    def frische_starten() -> str:
+        """Startet die fehlenden Sitzungen und traegt sie ein. Liefert den Grund, wenn nicht."""
+        # Ohne Vorbereitung braucht niemand die Websuche - beim Fortsetzen
+        # steht sie schon im Protokoll.
+        ohne_web = not diskussion.recherche or diskussion.gespielte_runden > 0
+        wuensche = [t.name for t in wieder] + [""] * len(neu)
+        for wunsch in wuensche:
+            if stopp.is_set():
+                break
+            start = Start(wunsch)
+            argumente, umgebung = ohne_kontext(ordner) if ohne_eigenen_kontext else ([], {})
+            argumente = ["--session-id", start.kennung, *argumente]
+            if diskussion.modell:
+                argumente = [*argumente, "--model", diskussion.modell]
+            if ohne_web:
+                # Bei frischen Sitzungen hart gesperrt, bei laufenden Agenten
+                # bleibt es bei der Bitte in der Anweisung.
+                argumente = [*argumente, "--disallowedTools", "WebSearch", "WebFetch"]
+            fehler = starte_lokal(
+                wunsch, verzeichnis=str(ordner), claude_argumente=argumente, umgebung=umgebung
+            )
+            if fehler:
+                return f"Start fehlgeschlagen: {fehler}"
+            starts.append(start)
+        if not stopp.is_set():
+            melden(f"{len(wuensche)} Sitzung(en) gestartet, warte auf die Namen ...")
+            if not warte_auf(quelle, starts, stopp) and not stopp.is_set():
+                da = sum(1 for s in starts if s.name)
+                return (f"Nach {STARTFRIST:.0f} s erst {da} von {len(wuensche)} "
+                        "Sitzungen im Bestand.")
+        # Kurz warten, damit Hook und Inbox-Socket stehen - aber abbrechbar.
+        if stopp.wait(ANLAUF):
+            diskussion.ende = endegrund("discussion.end_stopped", "von Hand gestoppt")
+            return "Vor dem Start gestoppt."
+        # Noch einmal: der Hook kann den Namen erst nach dem Auftauchen setzen.
+        erfassen(quelle, starts)
+        for teilnehmer, start in zip(wieder, starts, strict=False):
+            if start.name.lower() != teilnehmer.name.lower():
+                melden(f"{start.name} übernimmt für {teilnehmer.name}")
+            teilnehmer.name, teilnehmer.sitzung = start.name, start.kennung
+        diskussion.teilnehmer = diskussion.teilnehmer + [
+            Teilnehmer(start.name, t.rolle, t.seite, sitzung=start.kennung)
+            for start, t in zip(starts[len(wieder):], neu, strict=True)
+        ]
+        return ""
 
-        modelle_merken()
-        sitzungen = {n.lower(): s for s, n in laufende(quelle).items()}
-        frisch = {n.lower() for n in gestartet}
+    def fuehren() -> str:
+        """Alles bis zum letzten Wort. Liefert den Grund, wenn es nicht dazu kam."""
+        if wieder or neu:
+            fehler = frische_starten()
+            if fehler:
+                return fehler
+        sitzungen_merken()
+        frisch = {s.kennung for s in starts}
         for teilnehmer in diskussion.teilnehmer:
-            teilnehmer.sitzung = sitzungen.get(teilnehmer.name.lower(), teilnehmer.sitzung)
-            zaehler.merken(teilnehmer.sitzung, frisch=teilnehmer.name.lower() in frisch)
-
+            zaehler.merken(teilnehmer.sitzung, frisch=teilnehmer.sitzung in frisch)
         namen = ", ".join(t.name for t in diskussion.teilnehmer)
         melden(f'Diskussion: "{diskussion.thema}" mit {namen}')
         sichern()
         if beim_start is not None:
             beim_start(diskussion)
-        moderieren(diskussion, BusKanal(quelle, rechner()), beim_beitrag=nach_beitrag,
-                   beim_wort=beim_wort, beim_vorbereiten=beim_vorbereiten, stopp=stopp)
-    finally:
+        moderieren(diskussion, BusKanal(quelle, eigener, diskussion.teilnehmer),
+                   beim_beitrag=nach_beitrag, beim_wort=beim_wort,
+                   beim_vorbereiten=beim_vorbereiten, stopp=stopp)
+        return ""
+
+    def abgebrochen(ausnahme: Exception) -> str:
+        absturz.absturz(ausnahme)
+        return f"Ablauf abgebrochen: {type(ausnahme).__name__}: {ausnahme}"
+
+    fehler = ""
+    try:
+        try:
+            fehler = fuehren()
+        except Exception as ausnahme:  # endet als Ergebnis, sonst fehlte der Oberflaeche der Grund
+            fehler = abgebrochen(ausnahme)
+            diskussion.ende = diskussion.ende or fehler
         # Vor dem Aufraeumen: eine frische Sitzung nennt ihr Modell erst nach
         # der ersten Antwort, und danach ist sie weg.
-        modelle_merken()
-        for meldung in aufraeumen(quelle, gestartet):
-            melden(f"Nicht beendet: {meldung}")
+        with contextlib.suppress(Exception):
+            sitzungen_merken()
+            diskussion.verbrauch = basis + zaehler.stand()
+        # Und vor der Zusammenfassung: die dauert Minuten, und was bis hierher
+        # gesagt wurde, soll sie nicht mitreissen.
+        if diskussion.beitraege:
+            ablegen()
+    finally:
+        try:
+            for meldung in aufraeumen(quelle, starts):
+                melden(f"Nicht beendet: {meldung}")
+        except Exception as ausnahme:
+            fehler = fehler or abgebrochen(ausnahme)
+    if fehler:
+        return Ergebnis(diskussion, protokoll=datei, fehler=fehler)
 
-    diskussion.verbrauch = basis + zaehler.stand()
-    if any(b.art in ("beitrag", "schlusswort") for b in diskussion.beitraege):
-        melden(ZUSAMMENFASSUNG_LAEUFT)
-        extra = Verbrauch()
+    try:
+        diskussion.verbrauch = basis + zaehler.stand()
+        if any(b.art in ("beitrag", "schlusswort") for b in diskussion.beitraege):
+            melden(ZUSAMMENFASSUNG_LAEUFT)
+            extra = Verbrauch()
 
-        def modell(auftrag: str) -> tuple[str, str]:
-            nonlocal extra
-            text, fehler, extra = claude_einmal(auftrag, ordner, diskussion.modell)
-            return text, fehler
+            def modell(auftrag: str) -> tuple[str, str]:
+                nonlocal extra
+                text, grund, extra = claude_einmal(auftrag, ordner, diskussion.modell)
+                return text, grund
 
-        grund = zusammenfassen(diskussion, modell)
-        diskussion.verbrauch = diskussion.verbrauch + extra
-        if grund:
-            melden(f"Keine Zusammenfassung: {grund}")
-    if beim_verbrauch is not None:
-        beim_verbrauch(diskussion.verbrauch)
-
-    datei = protokoll or ordner / f"{datetime.now():%Y%m%d-%H%M%S}.md"
-    datei.write_text(als_markdown(diskussion), encoding="utf-8", newline="\n")
-    sichern(str(datei))
+            grund = zusammenfassen(diskussion, modell)
+            diskussion.verbrauch = diskussion.verbrauch + extra
+            if grund:
+                melden(f"Keine Zusammenfassung: {grund}")
+        if beim_verbrauch is not None:
+            beim_verbrauch(diskussion.verbrauch)
+        ablegen()
+    except Exception as ausnahme:
+        return Ergebnis(diskussion, protokoll=datei, fehler=abgebrochen(ausnahme))
     return Ergebnis(diskussion, protokoll=datei)

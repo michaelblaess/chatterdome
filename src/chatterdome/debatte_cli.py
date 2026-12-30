@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import TextIO
 
 from chatterdome import haftung
-from chatterdome.debatte_ablauf import ausfuehren, laufende
+from chatterdome.debatte_ablauf import ausfuehren, laufende, rechner
 from chatterdome.kern.debatte import (
     FORMATE,
     MODELLE,
@@ -198,7 +198,11 @@ def _fortsetzen(archiv: Diskussionsarchiv, kennung: int, runden: int,
     diskussion.zusammenfassung = ""
     quelle = LokaleQuelle()
     laufend = {n.lower() for n in laufende(quelle).values()}
-    wieder = [t for t in diskussion.teilnehmer if t.name.lower() not in laufend]
+    # Ferne Teilnehmer nicht: sie stehen nicht im eigenen Bestand, und ein Fenster
+    # geht nur hier auf. Sind sie weg, meldet der Bus es beim ersten Auftrag.
+    wieder = [t for t in diskussion.teilnehmer
+              if t.name.lower() not in laufend
+              and (not t.rechner or t.rechner.upper() == rechner())]
     return _laufen(diskussion, [], wieder, diskussion.ohne_kontext, quelle, archiv,
                    Path(protokoll) if protokoll else None)
 

@@ -141,7 +141,9 @@ def startdatei(zeilen: list[str], ordner: str, endbefehl: list[str],
     if sys.platform == "win32" and powershell:
         pfad = _neue_startdatei(ordner_, ".ps1")
         start = "& " + " ".join(_zitat_ps(teil) for teil in endbefehl)
-        inhalt = [f"Set-Location -LiteralPath {_zitat_ps(ordner)}", *zeilen, start]
+        # Stop: ohne den Ordner liefe der Agent sonst in einem fremden weiter.
+        inhalt = [f"Set-Location -LiteralPath {_zitat_ps(ordner)} -ErrorAction Stop",
+                  *zeilen, start]
         # BOM (utf-8-sig), damit PowerShell 5.1 Sonderzeichen richtig liest.
         # newline="": die Zeilenenden stehen schon im String. Ohne das macht
         # der Textmodus unter Windows aus jedem \r\n ein \r\r\n.
@@ -151,7 +153,10 @@ def startdatei(zeilen: list[str], ordner: str, endbefehl: list[str],
     if sys.platform == "win32":
         pfad = _neue_startdatei(ordner_, ".cmd")
         start = " ".join(_zitat_win(teil) for teil in endbefehl)
-        inhalt = ["@echo off", f'cd /d "{ordner.replace("%", "%%")}"', *zeilen, start]
+        # cmd liest die Datei zeilenweise in der Codepage der Konsole, hierzulande
+        # 850. Ohne die Umstellung fand cd keinen Ordner mit Umlaut.
+        inhalt = ["@echo off", "chcp 65001 >nul",
+                  f'cd /d "{ordner.replace("%", "%%")}" || exit /b 1', *zeilen, start]
         # newline="" wie oben - sonst landet \r\r\n in der .cmd.
         pfad.write_text("\r\n".join(inhalt) + "\r\n", encoding="utf-8", newline="")
         return pfad

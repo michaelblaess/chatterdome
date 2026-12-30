@@ -17,9 +17,12 @@ Chatterdome geoeffnet - dann wird nichts beendet, was nicht uns gehoert.
 from __future__ import annotations
 
 import json
+import os
 import re
+import signal
 import subprocess
 import sys
+import time
 from dataclasses import dataclass
 
 MAX_TIEFE = 12
@@ -100,6 +103,37 @@ def prozesse_windows() -> dict[int, Prozess]:
     return ergebnis
 
 
+def pid_mit_argument(argument: str) -> int:
+    """Der Prozess, dessen Befehlszeile ``argument`` traegt, 0 wenn keiner.
+
+    Gedacht fuer die Kennung hinter ``--session-id``: sie ist je Start neu und
+    findet auch eine Sitzung, die es noch nicht in den Bestand geschafft hat.
+    """
+    if not argument:
+        return 0
+    return next((p.pid for p in prozesse_windows().values() if argument in p.befehl), 0)
+
+
+def baum_beenden(prozess: subprocess.Popen[str]) -> None:
+    """Beendet einen selbst gestarteten Prozess samt seinen Kindern.
+
+    ``Popen.kill`` trifft nur den Prozess selbst. Ist das der Wrapper claude.CMD,
+    laeuft das eigentliche Programm weiter und haelt die Ausgabe offen.
+    Unter Unix muss der Prozess mit ``start_new_session`` gestartet sein.
+    """
+    try:
+        if sys.platform == "win32":
+            subprocess.run(  # fester Befehl, keine Shell
+                ["taskkill", "/PID", str(prozess.pid), "/T", "/F"],
+                capture_output=True, stdin=subprocess.DEVNULL, timeout=30, check=False,
+            )
+        else:
+            os.killpg(prozess.pid, signal.SIGKILL)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    prozess.kill()
+
+
 def fenster_beenden(pid: int) -> str:
     """Beendet die Shell unserer Startdatei samt allem darunter.
 
@@ -117,10 +151,26 @@ def fenster_beenden(pid: int) -> str:
             capture_output=True,
             stdin=subprocess.DEVNULL,
             text=True,
+            encoding="oem",
             errors="replace",
             timeout=30,
             check=False,
         )
     except (OSError, subprocess.TimeoutExpired) as fehler:
         return str(fehler)
-    return "" if lauf.returncode == 0 else (lauf.stderr or lauf.stdout).strip()
+    # taskkill /T meldet auch dann einen Fehler, wenn nur ein Kind im selben
+    # Moment von selbst endete. Es zaehlt, ob das Fenster noch da ist.
+    if lauf.returncode == 0 or _verschwunden({pid, wurzel}):
+        return ""
+    return (lauf.stderr or lauf.stdout).strip()
+
+
+def _verschwunden(pids: set[int]) -> bool:
+    """Ob keiner der Prozesse mehr laeuft. Eine leere Liste beweist nichts."""
+    for versuch in range(3):
+        if versuch:
+            time.sleep(0.5)
+        prozesse = prozesse_windows()
+        if prozesse and not pids & prozesse.keys():
+            return True
+    return False

@@ -53,6 +53,7 @@ CREATE TABLE IF NOT EXISTS teilnehmer (
     ohne_recherche TEXT NOT NULL,
     sitzung TEXT NOT NULL,
     modell TEXT NOT NULL DEFAULT '',
+    rechner TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (diskussion, nr)
 );
 CREATE TABLE IF NOT EXISTS beitrag (
@@ -75,6 +76,7 @@ _NACHTRAEGE = (
     ("teilnehmer", "modell", "TEXT NOT NULL DEFAULT ''"),
     ("diskussion", "stimmung", "TEXT NOT NULL DEFAULT ''"),
     ("diskussion", "entscheidung", "INTEGER NOT NULL DEFAULT 0"),
+    ("teilnehmer", "rechner", "TEXT NOT NULL DEFAULT ''"),
 )
 """Spalten, die nach dem ersten Stand dazukamen, mit ihrer Deklaration. Eine Datei
 vom 28.09.2026 kennt sie noch nicht - sie werden beim Oeffnen nachgetragen."""
@@ -159,8 +161,9 @@ class Diskussionsarchiv:
             db.execute("DELETE FROM teilnehmer WHERE diskussion=?", (d.kennung,))
             db.executemany(
                 "INSERT INTO teilnehmer (diskussion, nr, name, rolle, seite, ohne_recherche,"
-                " sitzung, modell) VALUES (?,?,?,?,?,?,?,?)",
-                [(d.kennung, i, t.name, t.rolle, t.seite, t.ohne_recherche, t.sitzung, t.modell)
+                " sitzung, modell, rechner) VALUES (?,?,?,?,?,?,?,?,?)",
+                [(d.kennung, i, t.name, t.rolle, t.seite, t.ohne_recherche, t.sitzung, t.modell,
+                  t.rechner)
                  for i, t in enumerate(d.teilnehmer)],
             )
             db.execute("DELETE FROM beitrag WHERE diskussion=?", (d.kennung,))
@@ -210,9 +213,9 @@ class Diskussionsarchiv:
             if kopf is None:
                 return None
             teilnehmer = [
-                Teilnehmer(n, r, s, o, z, m) for n, r, s, o, z, m in db.execute(
-                    "SELECT name, rolle, seite, ohne_recherche, sitzung, modell FROM teilnehmer"
-                    " WHERE diskussion=? ORDER BY nr", (kennung,))
+                Teilnehmer(n, r, s, o, z, m, h) for n, r, s, o, z, m, h in db.execute(
+                    "SELECT name, rolle, seite, ohne_recherche, sitzung, modell, rechner"
+                    " FROM teilnehmer WHERE diskussion=? ORDER BY nr", (kennung,))
             ]
             beitraege = [
                 Beitrag(ru, n, tx, z, a, h, s, bool(u)) for ru, n, tx, z, a, h, s, u in db.execute(

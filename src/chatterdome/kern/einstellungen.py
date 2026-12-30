@@ -9,7 +9,12 @@ per Merge zurueckgeschrieben - dann kann kein Feld durchrutschen.
 
 from __future__ import annotations
 
+import contextlib
 import json
+import os
+import shutil
+import time
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -43,9 +48,6 @@ def alten_ordner_uebernehmen(alt: Path | None = None, neu: Path | None = None) -
 
     :returns: True, wenn diesmal uebernommen wurde.
     """
-    import shutil
-    from datetime import datetime
-
     alt = alt if alt is not None else ALTES_VERZEICHNIS
     neu = neu if neu is not None else VERZEICHNIS
     marke = neu / UEBERNOMMEN
@@ -70,9 +72,7 @@ VORGABEN: dict[str, Any] = {
     # Mesh ist die Vorgabe: wer mehrere Rechner betreibt, will sie auch sehen.
     "nur_lokal": False,
     "aktualisierung_sekunden": 5,
-    "proxy_url": "",
     "log_sichtbar": True,
-    "id_spalte": False,
     # Neues Terminal. "auto" heisst: das erste vorhandene nehmen.
     "terminal": "auto",
     # Befehle, die im neuen Terminal VOR Claude laufen - eine je Zeile.
@@ -108,22 +108,60 @@ class Einstellungen:
     def laden(self) -> dict[str, Any]:
         """Liest die Datei und ergaenzt fehlende Schluessel mit den Vorgaben."""
         werte: dict[str, Any] = dict(VORGABEN)
-        try:
-            roh = json.loads(self._datei.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            return werte
-        if isinstance(roh, dict):
-            werte.update(roh)
+        with contextlib.suppress(OSError, ValueError):
+            werte.update(self._gespeichert())
         return werte
 
-    def speichern(self, aenderungen: dict[str, Any]) -> None:
-        """Schreibt die Aenderungen ueber den vorhandenen Stand."""
-        werte = self.laden()
+    def speichern(self, aenderungen: dict[str, Any]) -> Path | None:
+        """Schreibt die Aenderungen ueber den vorhandenen Stand.
+
+        :returns: die Sicherung, wenn die vorhandene Datei unlesbar war, sonst None.
+            Ohne sie ersetzten die Vorgaben alles, was der Anwender eingestellt hat.
+        :raises OSError: wenn die Datei da ist, sich aber nicht oeffnen laesst. Dann
+            ist ihr Inhalt unbekannt und wird nicht ueberschrieben.
+        """
+        sicherung: Path | None = None
+        werte: dict[str, Any] = dict(VORGABEN)
+        try:
+            werte.update(self._gespeichert())
+        except FileNotFoundError:
+            pass
+        except ValueError:
+            stempel = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+            sicherung = self._datei.with_name(f"{self._datei.name}.unlesbar-{stempel}")
+            shutil.copy2(self._datei, sicherung)
         werte.update(aenderungen)
         self._datei.parent.mkdir(parents=True, exist_ok=True)
-        # newline="\n": sonst schreibt Windows CRLF in die JSON-Datei.
-        self._datei.write_text(
-            json.dumps(werte, indent=2, ensure_ascii=False) + "\n",
-            encoding="utf-8",
-            newline="\n",
-        )
+        # Erst daneben schreiben, dann tauschen: wer gleichzeitig liest, sieht den
+        # alten oder den neuen Stand, nie einen halben.
+        neben = self._datei.with_name(f"{self._datei.name}.{os.getpid()}.tmp")
+        try:
+            # newline="\n": sonst schreibt Windows CRLF in die JSON-Datei.
+            neben.write_text(
+                json.dumps(werte, indent=2, ensure_ascii=False) + "\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+            _tauschen(neben, self._datei)
+        finally:
+            neben.unlink(missing_ok=True)
+        return sicherung
+
+    def _gespeichert(self) -> dict[str, Any]:
+        """Der Inhalt der Datei. ``ValueError``, wenn er kein JSON-Objekt in UTF-8 ist."""
+        # utf-8-sig: Windows-Editoren setzen gern ein BOM davor.
+        roh = json.loads(self._datei.read_text(encoding="utf-8-sig"))
+        if not isinstance(roh, dict):
+            raise ValueError(f"{self._datei.name} ist kein JSON-Objekt")
+        return roh
+
+
+def _tauschen(neben: Path, ziel: Path) -> None:
+    """``os.replace`` mit Geduld: unter Windows scheitert es, solange jemand liest."""
+    for _ in range(9):
+        try:
+            os.replace(neben, ziel)
+            return
+        except PermissionError:
+            time.sleep(0.05)
+    os.replace(neben, ziel)

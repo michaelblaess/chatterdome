@@ -40,6 +40,7 @@ keine Aussage traegt.
 from __future__ import annotations
 
 import json
+import unicodedata
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -247,38 +248,24 @@ class ClaudeQuelle:
             return
 
     def name(self, t: Transkript) -> tuple[str, str]:
-        """Sitzung und Agentenname aus dem Kopf der Datei.
+        """Sitzung und Agentenname, zuletzt gueltiger Stand.
 
-        Der Name steht als eigener Datensatz ``agent-name`` in den ersten Zeilen,
-        mit dem Ordner als Zusatz (``Marga · BUERO_PC2``). Nur der Teil vor
-        dem Trenner ist der Poolname. Die Zeilengrenze ist noetig: ohne sie liest
-        die Funktion Hunderte Megabyte fuer eine Handvoll Zeichenketten.
+        Der Name steht als eigener Datensatz ``agent-name``, und zwar bei jeder
+        Umbenennung erneut. Es zaehlt der LETZTE: bis zum 30.12.2026 galt der
+        erste, und eine umbenannte Sitzung hiess in der Statistik weiter wie frueher.
 
         Die Sitzung kommt aus dem DATENSATZ, nicht aus dem Dateinamen - beide
         stimmen zwar meist ueberein, aber nicht zwingend. Gibt ``("", "")``
-        zurueck, wenn kein Namensdatensatz im Kopf steht.
+        zurueck, wenn kein Namensdatensatz vorkommt.
         """
+        namen: dict[str, str] = {}
         try:
             with t.pfad.open(encoding="utf-8", errors="replace") as strom:
-                for nummer, zeile in enumerate(strom):
-                    if nummer > 60:
-                        break
-                    if '"agent-name"' not in zeile:
-                        continue
-                    try:
-                        satz = json.loads(zeile)
-                    except (ValueError, TypeError):
-                        continue
-                    if not isinstance(satz, dict) or satz.get("type") != "agent-name":
-                        continue
-                    roh = str(satz.get("agentName") or "")
-                    name = roh.split("·")[0].strip()
-                    if not name:
-                        continue
-                    return str(satz.get("sessionId") or t.sitzung), name
+                for zeile in strom:
+                    _namenszeile(zeile, t, namen)
         except OSError:
-            return "", ""
-        return "", ""
+            pass
+        return next(reversed(namen.items()), ("", ""))
 
 
 def _subagent_meta(transkript: Path) -> tuple[str, str, int]:
@@ -488,6 +475,39 @@ def _claude_zeile(
     letzte[str(kennung) if kennung else f"zeile-{len(letzte)}"] = anfrage
 
 
+def _namenszeile(zeile: str, t: Transkript, namen: dict[str, str]) -> None:
+    """Traegt einen ``agent-name``-Datensatz ein, ein spaeterer ersetzt den frueheren."""
+    if '"agent-name"' not in zeile:
+        return
+    try:
+        satz = json.loads(zeile)
+    except (ValueError, TypeError):
+        return
+    if not isinstance(satz, dict) or satz.get("type") != "agent-name":
+        return
+    name = _poolname(str(satz.get("agentName") or ""))
+    if name:
+        sitzung = str(satz.get("sessionId") or t.sitzung)
+        namen.pop(sitzung, None)  # damit der juengste Eintrag hinten steht
+        namen[sitzung] = name
+
+
+def _poolname(roh: str) -> str:
+    """Der Name ohne Ordnerzusatz und Schmuckzeichen.
+
+    Das Schmuckzeichen kommt erst im Lauf einer Sitzung dazu. Bliebe es stehen,
+    zaehlte derselbe Name als zwei.
+    """
+    name = roh.split("·")[0].strip()
+    schmuck = ("So", "Sk", "Cf", "Mn", "Zs")
+    von, bis = 0, len(name)
+    while von < bis and unicodedata.category(name[von]) in schmuck:
+        von += 1
+    while bis > von and unicodedata.category(name[bis - 1]) in schmuck:
+        bis -= 1
+    return name[von:bis] or name
+
+
 def claude_anfragen_ab(pfad: Path, versatz: int) -> list[Anfrage]:
     """Die Modellanfragen einer Claude-Transkriptdatei ab einem Byte-Versatz.
 
@@ -551,7 +571,15 @@ def lies_anfragen(projekte: Path) -> Iterator[Anfrage]:
 
 
 def lies_namen(projekte: Path) -> dict[str, str]:
-    """Sitzung auf Agentennamen, aus den Transkripten.
+    """Sitzung auf Agentennamen, siehe ``lies_bestand``."""
+    return lies_bestand(projekte)[1]
+
+
+def lies_bestand(projekte: Path) -> tuple[list[Anfrage], dict[str, str]]:
+    """Alle Modellanfragen und die Namen der Sitzungen, in EINEM Durchgang.
+
+    Der gueltige Name kann ueberall in der Datei stehen. Getrennt gelesen
+    kostete das einen zweiten vollen Durchgang.
 
     Gemessen tragen 22 von 100 Transkripten einen Namen - der SessionStart-Hook
     ist juenger als der Bestand. Jede Auswertung darauf ist also eine Untergrenze
@@ -560,12 +588,19 @@ def lies_namen(projekte: Path) -> dict[str, str]:
     Subagenten bleiben aussen vor: sie erben die Sitzung ihres Elternteils, und
     ihr Kopf traegt keinen eigenen Namensdatensatz.
     """
+    anfragen: list[Anfrage] = []
     namen: dict[str, str] = {}
-    quelle = ClaudeQuelle(projekte)
-    for t in quelle.dateien():
-        if t.subagent:
-            continue
-        sitzung, name = quelle.name(t)
-        if name:
-            namen[sitzung] = name
-    return namen
+    ordnernamen: dict[str, str] = {}
+    for t in ClaudeQuelle(projekte).dateien():
+        letzte: dict[str, Anfrage] = {}
+        try:
+            with t.pfad.open(encoding="utf-8", errors="replace") as strom:
+                for zeile in strom:
+                    _claude_zeile(zeile, t, ordnernamen, letzte)
+                    if not t.subagent:
+                        _namenszeile(zeile, t, namen)
+        except OSError:
+            # Wie in ClaudeQuelle.anfragen: das bereits Gelesene bleibt auswertbar.
+            pass
+        anfragen.extend(letzte.values())
+    return anfragen, namen

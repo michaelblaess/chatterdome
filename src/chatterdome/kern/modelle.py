@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from enum import Enum
 
@@ -94,13 +94,28 @@ class Agent:
     cwd: str = ""
     nach_compact: bool = False
     erreichbar: bool = True
+    wartet_auf: str = ""
+    """Worauf die Sitzung wartet, woertlich von Claude Code (``waitingFor``).
+
+    Etwa "permission prompt" oder "input needed". Nur bei ``status == "waiting"`` belegt.
+    """
+
+    @property
+    def wartet(self) -> bool:
+        """Wahr, wenn die Sitzung ohne eine Entscheidung des Anwenders nicht weiterkommt."""
+        return self.erreichbar and self.status == "waiting"
 
     @property
     def ampel(self) -> Ampel:
-        """Verfuegbarkeit als Ampelfarbe."""
+        """Verfuegbarkeit als Ampelfarbe.
+
+        Eine wartende Sitzung ist NICHT frei: sie haengt an einer Freigabe und
+        nimmt keinen Auftrag an. Die Ampel behaelt trotzdem ihre drei Farben,
+        das Warten zeigt die Oberflaeche ueber ``wartet`` zusaetzlich an.
+        """
         if not self.erreichbar:
             return Ampel.WEG
-        return Ampel.BESCHAEFTIGT if self.status == "busy" else Ampel.FREI
+        return Ampel.BESCHAEFTIGT if self.status in ("busy", "waiting") else Ampel.FREI
 
     @property
     def kontext_eng(self) -> bool:
@@ -263,6 +278,25 @@ class Namenspool:
     vergeben: dict[str, str] = field(default_factory=dict)
     """Sitzungs-ID auf Name."""
 
+    fehler: str = ""
+    """Warum der Pool nicht zu lesen war, leer bei Erfolg."""
+
+
+@dataclass(slots=True)
+class Limits:
+    """Verbrauch des Abos, wie Claude Code ihn der Statuszeile meldet."""
+
+    fuenf_stunden: float | None = None
+    """Prozent des 5-Stunden-Fensters, 0 bis 100."""
+
+    fuenf_stunden_bis: int = 0
+    """Ende des Fensters in Unix-Sekunden, 0 wenn unbekannt."""
+
+    sieben_tage: float | None = None
+    sieben_tage_bis: int = 0
+    stand: str = ""
+    """ISO-Zeitstempel der letzten Meldung - nur so frisch wie die letzte Antwort."""
+
 
 @dataclass(slots=True)
 class Bestand:
@@ -285,6 +319,22 @@ class Bestand:
 
     systeme: dict[str, str] = field(default_factory=dict)
     """Rechnername auf Betriebssystem - bei Mesh mehrere Eintraege."""
+
+    vollstaendig: bool = True
+    """Falsch, wenn die Abfrage oder die Instanzliste DIESES Rechners scheiterte.
+
+    Dann sagt eine fehlende Sitzung NICHTS: sie kann laufen. Wer aus dem Fehlen
+    etwas ableitet (beenden, neu starten, uebernehmen), muss das vorher pruefen.
+    """
+
+    ausgefallen: set[str] = field(default_factory=set)
+    """Rechner (Grossbuchstaben), deren Sitzungen diesmal unbekannt sind."""
+
+    limits: Limits | None = None
+
+    @property
+    def wartende(self) -> list[Agent]:
+        return [a for a in self.agenten if a.wartet]
 
     @property
     def beschaeftigt(self) -> int:
@@ -351,3 +401,99 @@ def geteilte_namen(agenten: Iterable[Agent]) -> set[str]:
             continue
         rechner_je_name.setdefault(a.name.lower(), set()).add(a.rechner.upper())
     return {name for name, hosts in rechner_je_name.items() if len(hosts) > 1}
+
+
+def mit_letztem_stand(neu: Bestand, alt: Bestand | None) -> Bestand:
+    """Ergaenzt, was eine teilweise gescheiterte Abfrage nicht liefern konnte.
+
+    Eine gescheiterte Abfrage sagt nichts darueber, was laeuft. Ohne diesen
+    Schritt verschwaenden die betroffenen Sitzungen aus der Anzeige, und mit
+    ihnen die Auswahl.
+
+    Ergaenzt werden die Rechner aus ``neu.ausgefallen`` und bei ``not
+    neu.vollstaendig`` der eigene. Scheiterte die ganze Abfrage (kein Agent und
+    kein benannter Rechner), sind es alle. Ferne tragen danach
+    ``erreichbar=False``, eigene bleiben, wie sie zuletzt waren.
+
+    :returns: ``neu`` selbst, wenn nichts fehlt, sonst eine Kopie. ``fehler``,
+        ``ausgefallen`` und ``vollstaendig`` stammen immer aus ``neu``.
+    """
+    if alt is None or (neu.vollstaendig and not neu.ausgefallen):
+        return neu
+    eigener = (neu.rechner or alt.rechner).upper()
+    alles = not neu.vollstaendig and not neu.ausgefallen and not neu.agenten
+    betroffen = {r.upper() for r in neu.ausgefallen}
+    if not neu.vollstaendig:
+        betroffen.add(eigener)
+
+    vorhanden = {(kennung(a), a.session_id) for a in neu.agenten}
+    ergaenzt: list[Agent] = []
+    for a in alt.agenten:
+        rechner = a.rechner.upper()
+        if (kennung(a), a.session_id) in vorhanden or not (alles or rechner in betroffen):
+            continue
+        ergaenzt.append(a if rechner == eigener else replace(a, erreichbar=False))
+    return replace(
+        neu,
+        agenten=[*neu.agenten, *ergaenzt],
+        zeit=neu.zeit or alt.zeit,
+        system=neu.system or alt.system,
+        anmeldung=neu.anmeldung or alt.anmeldung,
+        claude_version=neu.claude_version or alt.claude_version,
+        systeme={**alt.systeme, **neu.systeme},
+        limits=neu.limits if neu.limits is not None else alt.limits,
+    )
+
+
+def _ordnerschluessel(a: Agent) -> str:
+    """Der Arbeitsordner in vergleichbarer Form, leer ohne Angabe.
+
+    Ob Gross- und Kleinschreibung zaehlt, entscheidet der Rechner der SITZUNG,
+    nicht der eigene - im Mesh stehen beide nebeneinander.
+    """
+    ordner = a.cwd.strip()
+    if not ordner:
+        return ""
+    windows = (a.system or "").lower().startswith("win") or "\\" in ordner or ordner[1:2] == ":"
+    if windows:
+        ordner = ordner.replace("\\", "/").casefold()
+    return ordner.rstrip("/") or "/"
+
+
+def gemeinsame_ordner(agenten: Iterable[Agent]) -> dict[str, list[str]]:
+    """Wer mit wem im selben Arbeitsordner sitzt.
+
+    :returns: ``kennung(a)`` auf die Namen der anderen erreichbaren Sitzungen auf
+        demselben Rechner im selben Ordner. Wer allein ist, fehlt.
+    """
+    gruppen: dict[tuple[str, str], list[Agent]] = {}
+    for a in agenten:
+        ordner = _ordnerschluessel(a)
+        if a.erreichbar and ordner:
+            gruppen.setdefault((a.rechner.upper(), ordner), []).append(a)
+    return {
+        kennung(a): [b.name for b in gruppe if b is not a]
+        for gruppe in gruppen.values() if len(gruppe) > 1
+        for a in gruppe
+    }
+
+
+def fertig_geworden(alt: Bestand | None, neu: Bestand, beobachtet: set[str]) -> list[Agent]:
+    """Beobachtete Sitzungen, die seit ``alt`` von der Arbeit in den Leerlauf kamen.
+
+    :param beobachtet: Kennungen, siehe ``kennung``.
+    :returns: leer bei einem unvollstaendigen Stand. Ein Name, den inzwischen eine
+        andere Sitzung traegt, zaehlt nicht: deren Leerlauf ist kein Ergebnis.
+    """
+    if alt is None or not neu.vollstaendig:
+        return []
+    vorher = {kennung(a): a for a in alt.agenten if a.status in ("busy", "waiting")}
+    fertig: list[Agent] = []
+    for a in neu.agenten:
+        davor = vorher.get(kennung(a))
+        if davor is None or kennung(a) not in beobachtet or not a.erreichbar:
+            continue
+        gleiche = not davor.session_id or not a.session_id or davor.session_id == a.session_id
+        if a.status == "idle" and gleiche:
+            fertig.append(a)
+    return fertig

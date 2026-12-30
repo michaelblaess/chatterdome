@@ -47,6 +47,7 @@ class DemoAgent:
     minuten_seit_aktiv: int
     laufzeit_minuten: int
     letztes_tool: str
+    wartet_auf: str = ""
 
 
 AGENTEN = (
@@ -58,10 +59,10 @@ AGENTEN = (
               "Rezepte aus Markdown-Dateien importieren",
               "Import recipes from Markdown files",
               "claude-sonnet-5-5", 96_000, 610_000, 0, 7, 64, "Read"),
-    DemoAgent("Rigel", "WORKSTATION", "busy", "pixel-editor",
+    DemoAgent("Rigel", "WORKSTATION", "waiting", "pixel-editor",
               "Rückgängig-Verlauf für den Pinsel",
               "Undo history for the brush tool",
-              "claude-sonnet-5-5", 238_000, 1_420_000, 1, 0, 122, "Bash"),
+              "claude-sonnet-5-5", 238_000, 1_420_000, 1, 0, 122, "Bash", "permission prompt"),
     DemoAgent("Deneb", "LAPTOP", "idle", "trail-map",
               "GPX-Import und Höhenprofil",
               "GPX import and elevation profile",
@@ -80,7 +81,8 @@ AGENTEN = (
               "claude-sonnet-5-5", 72_000, 350_000, 0, 30 * 60, 31 * 60, "Read"),
 )
 """Die laufenden Sitzungen. Capella ist seit 30 Stunden still - so zeigt die
-Liste auch eine verwaiste Sitzung. Spica liegt ueber 800k Kontext und blinkt rot."""
+Liste auch eine verwaiste Sitzung, und sie teilt sich den Ordner
+mit Spica. Rigel wartet auf eine Freigabe. Spica liegt ueber 800k Kontext und blinkt rot."""
 
 MOTIV_EN = {"sterne": "Stars", "heilige": "Saints", "schauspieler": "Actors",
             "saenger": "Singers"}

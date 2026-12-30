@@ -84,7 +84,7 @@ select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
 [tool.poe.tasks]
 lint = "ruff check src tests"
 format = "ruff format src tests"
-typecheck = "mypy src"
+typecheck = "mypy src tests"
 test = "pytest"
 
 # Die Skripte unter skills/ sind Node und werden von pytest nicht erfasst. Sie

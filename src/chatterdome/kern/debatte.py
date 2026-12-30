@@ -20,7 +20,7 @@ from __future__ import annotations
 import re
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Protocol
@@ -32,6 +32,20 @@ ABSENDER = "Chatterdome"
 MODERATOR = "Moderator"
 """So heissen Hinweise des Anwenders im Verlauf, den die Redner bekommen."""
 THEMA_TOPIC = "diskussion"
+
+NOCH_OFFEN = frozenset({202, 409, 503})
+"""Quittungen, nach denen noch eine Antwort kommt. 202 heisst angenommen, 409 und
+503 legen den Auftrag im Bus zurueck auf ``submitted`` - er wird spaeter bearbeitet."""
+
+MAX_AUFTRAG_BYTES = 24_000
+"""So lang darf ein Auftrag werden, in Bytes UTF-8.
+
+Der Bus nimmt 32 KB, und der Text geht als Argument in eine Befehlszeile, die unter
+Windows bei 32.767 Zeichen endet - einschliesslich Programmpfad und der
+Fluchtzeichen vor jedem Anfuehrungszeichen. Der Abstand ist dafuer."""
+
+MAX_NOTIZEN_BYTES = 6_000
+"""Hoechstens so viel davon duerfen die eigenen Notizen aus der Vorbereitung sein."""
 
 WOERTER_JE_BEITRAG = 80
 """Kurze Beitraege lesen sich wie ein Gespraech. Mit 120 kamen Referate mit Fazit."""
@@ -162,6 +176,8 @@ class Teilnehmer:
     """Sitzungskennung, sobald bekannt - fuer den Verbrauch aus dem Transkript."""
     modell: str = ""
     """Das Modell, mit dem die Sitzung tatsaechlich lief, laut Bestand. Leer wenn unbekannt."""
+    rechner: str = ""
+    """Rechner der Sitzung, leer fuer diesen. Derselbe Name kann auf zweien laufen."""
 
 
 @dataclass
@@ -298,33 +314,111 @@ class Kanal(Protocol):
         ...
 
     def antwort(self, an: str, kennung: str) -> tuple[int | None, str]:
-        """Liefert die abschliessende Quittung ``(status, notiz)``, sonst ``(None, "")``."""
+        """Liefert die Quittung ``(status, notiz)``, sonst ``(None, "")``.
+
+        Ein Status aus ``NOCH_OFFEN`` ist vorlaeufig, der Moderator wartet weiter.
+        """
         ...
 
 
 class BusKanal:
-    """Der echte Kanal ueber den Kurzbefehl ``chatterdome``."""
+    """Der echte Kanal ueber den Kurzbefehl ``chatterdome``.
 
-    def __init__(self, quelle: LokaleQuelle, host: str) -> None:
+    :param host: der eigene Rechner.
+    :param teilnehmer: wer auf einem anderen Rechner sitzt, bekommt seine Post dort.
+        Die Quittung stellt der Bus zurueck an den Absender zu, gelesen wird sie
+        deshalb immer hier.
+    """
+
+    def __init__(self, quelle: LokaleQuelle, host: str,
+                 teilnehmer: Sequence[Teilnehmer] = ()) -> None:
         self._quelle = quelle
         self._host = host
+        self._teilnehmer = teilnehmer
+
+    def _rechner(self, name: str) -> str:
+        return next((t.rechner for t in self._teilnehmer
+                     if t.name == name and t.rechner), self._host)
 
     def senden(self, an: str, text: str) -> tuple[str, str]:
         return self._quelle.senden_mit_kennung(
-            an, text, topic=THEMA_TOPIC, host=self._host, von=ABSENDER
+            an, text, topic=THEMA_TOPIC, host=self._rechner(an), von=ABSENDER
         )
 
     def antwort(self, an: str, kennung: str) -> tuple[int | None, str]:
         for auftrag in self._quelle.verlauf(an):
             if auftrag.auftrag_id != kennung:
                 continue
-            # 202 heisst "angenommen", der Beitrag kommt erst mit der 200.
-            # Alles ab 400 ist ebenfalls abschliessend.
-            for ereignis in reversed(auftrag.verlauf):
-                status = ereignis.status
-                if ereignis.art == "quittung" and status is not None and status != 202:
-                    return status, ereignis.notiz
+            quittungen = [(e.status, e.notiz) for e in reversed(auftrag.verlauf)
+                          if e.art == "quittung" and e.status is not None]
+            # Eine abschliessende geht vor. Sonst die juengste vorlaeufige, damit
+            # im Protokoll stehen kann, warum jemand nicht geantwortet hat.
+            for status, notiz in quittungen:
+                if status not in NOCH_OFFEN:
+                    return status, notiz
+            for status, notiz in quittungen:
+                if status != 202:
+                    return status, notiz
         return None, ""
+
+
+def _bytes(text: str) -> int:
+    return len(text.encode("utf-8"))
+
+
+def _gekuerzt(text: str, grenze: int) -> str:
+    """Schneidet auf ``grenze`` Bytes und sagt das am Ende dazu."""
+    if _bytes(text) <= grenze:
+        return text
+    vermerk = " [... gekürzt]"
+    # errors="ignore": der Schnitt kann mitten in einem Umlaut liegen.
+    platz = max(0, grenze - _bytes(vermerk))
+    return text.encode("utf-8")[:platz].decode("utf-8", errors="ignore").rstrip() + vermerk
+
+
+def _verlaufszeilen(bisher: list[Beitrag], platz: int) -> list[str]:
+    """Der Verlauf fuer einen Auftrag, notfalls ohne die aeltesten Beitraege.
+
+    Ungekuerzt wuchs der Auftrag mit jeder Runde, bis der Bus ihn ablehnte und
+    ein Teilnehmer nach dem anderen aus der Diskussion fiel.
+
+    Behalten werden der letzte Beitrag, dann die Hinweise des Moderators (bis zur
+    Haelfte des Platzes), dann die juengsten Beitraege. Was fehlt, steht dabei.
+
+    :param platz: Bytes, die der Verlauf hoechstens belegen darf.
+    """
+    zeilen = [f"[{MODERATOR}] {b.text}" if b.art == "moderator" else f"[{b.name}] {b.text}"
+              for b in bisher]
+    if sum(_bytes(z) + 1 for z in zeilen) <= platz:
+        return zeilen
+    rest = max(platz, 1_000) - 200  # der Vermerk braucht selbst Platz
+    letzter = len(zeilen) - 1
+    zeilen[letzter] = _gekuerzt(zeilen[letzter], rest // 2)
+    behalten = {letzter}
+    rest -= _bytes(zeilen[letzter]) + 1
+    fuer_hinweise = rest // 2
+    for i in range(letzter - 1, -1, -1):
+        groesse = _bytes(zeilen[i]) + 1
+        if bisher[i].art == "moderator" and groesse <= fuer_hinweise:
+            behalten.add(i)
+            fuer_hinweise -= groesse
+            rest -= groesse
+    for i in range(letzter - 1, -1, -1):
+        if i in behalten or bisher[i].art == "moderator":
+            continue
+        rest -= _bytes(zeilen[i]) + 1
+        if rest < 0:
+            break
+        behalten.add(i)
+    vermerk = (f"(Gekürzt: {len(zeilen) - len(behalten)} frühere Einträge fehlen hier, "
+               "weil der Auftrag sonst zu lang wäre.)")
+    return [vermerk, *(zeilen[i] for i in sorted(behalten))]
+
+
+def _mit_verlauf(davor: list[str], bisher: list[Beitrag], danach: list[str]) -> str:
+    """Setzt einen Auftrag zusammen, der in eine Nachricht passt."""
+    platz = MAX_AUFTRAG_BYTES - _bytes("\n".join([*davor, *danach])) - 2
+    return "\n".join([*davor, *_verlaufszeilen(bisher, platz), *danach])
 
 
 def anweisung(diskussion: Diskussion, redner: Teilnehmer, runde: int, schluss: bool) -> str:
@@ -370,18 +464,17 @@ def anweisung(diskussion: Diskussion, redner: Teilnehmer, runde: int, schluss: b
     if eigene:
         zeilen.append("")
         zeilen.append("Deine Notizen aus der Vorbereitung (nur Du kennst sie):")
-        zeilen += eigene
+        zeilen.append(_gekuerzt("\n".join(eigene), MAX_NOTIZEN_BYTES))
     bisher = [b for b in diskussion.beitraege if b.art in ("beitrag", "schlusswort", "moderator")]
     if bisher:
         zeilen.append("")
         zeilen.append("Bisheriger Verlauf:")
-        zeilen += [f"[{MODERATOR}] {b.text}" if b.art == "moderator" else f"[{b.name}] {b.text}"
-                   for b in bisher]
-        if any(b.art == "moderator" for b in bisher):
-            zeilen.append("")
-            zeilen.append(f"Einträge mit [{MODERATOR}] sind neue Informationen des Moderators. "
-                          "Sie stimmen, nimm sie ernst und geh darauf ein, wo sie Deine "
-                          "Position berühren.")
+    davor, zeilen = zeilen, []
+    if any(b.art == "moderator" for b in bisher):
+        zeilen.append("")
+        zeilen.append(f"Einträge mit [{MODERATOR}] sind neue Informationen des Moderators. "
+                      "Sie stimmen, nimm sie ernst und geh darauf ein, wo sie Deine "
+                      "Position berühren.")
     zeilen.append("")
     if schluss:
         zeilen.append("Was bleibt für Dich als Ergebnis? " + umfang)
@@ -393,7 +486,7 @@ def anweisung(diskussion: Diskussion, redner: Teilnehmer, runde: int, schluss: b
         "schickst Du ausschliesslich als Notiz der 200-Quittung auf diesen Auftrag, "
         "wörtlich und vollständig. Was nur in Deinem Fenster steht, erreicht niemanden."
     )
-    return "\n".join(zeilen)
+    return _mit_verlauf(davor, bisher, zeilen)
 
 
 def _themenzeile(diskussion: Diskussion) -> str:
@@ -447,9 +540,7 @@ def abstimmung(diskussion: Diskussion, redner: Teilnehmer) -> str:
     bisher = [b for b in diskussion.beitraege if b.art in ("beitrag", "schlusswort", "moderator")]
     zeilen.append("")
     zeilen.append("Verlauf der Diskussion:")
-    zeilen += [f"[{MODERATOR}] {b.text}" if b.art == "moderator" else f"[{b.name}] {b.text}"
-               for b in bisher]
-    zeilen += [
+    danach = [
         "",
         f'Beginne mit "{ENTSCHEIDUNG}: " und nenne dahinter {wahl}. Begründe danach kurz. '
         'Eine Enthaltung oder "kommt darauf an" gilt nicht.',
@@ -457,7 +548,7 @@ def abstimmung(diskussion: Diskussion, redner: Teilnehmer) -> str:
         "schickst Du ausschliesslich als Notiz der 200-Quittung auf diesen Auftrag, "
         "wörtlich und vollständig. Was nur in Deinem Fenster steht, erreicht niemanden.",
     ]
-    return "\n".join(zeilen)
+    return _mit_verlauf(zeilen, bisher, danach)
 
 
 def _seite_text(diskussion: Diskussion, redner: Teilnehmer) -> str:
@@ -581,6 +672,24 @@ def endegrund(schluessel: str, vorgabe: str, **werte: object) -> str:
     return vorgabe.format(**werte) if text == schluessel else text
 
 
+@dataclass(frozen=True)
+class _Ausstehend:
+    """Ein Auftrag, dessen Frist ablief. Die Antwort kann noch kommen."""
+
+    redner: Teilnehmer
+    runde: int
+    kennung: str
+    art: str
+
+
+def _ohne_antwort(frist: float, letzte: tuple[int, str] | None) -> str:
+    grund = f"keine Antwort nach {frist:.0f} s"
+    if letzte is not None:
+        status, notiz = letzte
+        grund += f", zuletzt Quittung {status}" + (f": {notiz}" if notiz else "")
+    return grund
+
+
 def moderieren(
     diskussion: Diskussion,
     kanal: Kanal,
@@ -613,14 +722,62 @@ def moderieren(
     beginn = uhr()
     grenze = beginn + diskussion.dauer_minuten * 60 if diskussion.dauer_minuten > 0 else None
     aktiv = list(diskussion.teilnehmer)
+    ausstehend: list[_Ausstehend] = []
 
     def eintragen(beitrag: Beitrag) -> None:
         diskussion.beitraege.append(beitrag)
         if beim_beitrag is not None:
             beim_beitrag(beitrag)
 
+    def wortbeitrag(redner: Teilnehmer, runde: int, text: str, art: str,
+                    spaet: bool = False) -> None:
+        # Nicht kuerzen - ein abgeschnittener Satz waere schlimmer als ein
+        # langer. Aber vermerken: im Probelauf kamen 253 statt 120 Woerter.
+        wortgrenze = {"entscheidung": WOERTER_JE_ENTSCHEIDUNG,
+                      "schlusswort": 60}.get(art, WOERTER_JE_BEITRAG)
+        woerter = len(text.split())
+        vermerke = ["nach Ablauf der Frist eingetroffen"] if spaet else []
+        if woerter > wortgrenze * 1.5:
+            vermerke.append(f"{woerter} statt höchstens {wortgrenze} Wörter")
+        eintragen(Beitrag(runde, redner.name, text, _jetzt(), art, ", ".join(vermerke),
+                          seite=redner.seite, ungeprueft=bool(redner.ohne_recherche)))
+
+    def notiz_eintragen(redner: Teilnehmer, text: str, spaet: bool = False) -> None:
+        erste = text.splitlines()[0].strip()
+        vermerke = ["nach Ablauf der Frist eingetroffen"] if spaet else []
+        redner.ohne_recherche = ""
+        if erste.upper().startswith(KEINE_RECHERCHE):
+            redner.ohne_recherche = erste[len(KEINE_RECHERCHE):].strip(" :-") or "ohne Angabe"
+            vermerke.append("Recherche gescheitert, Fakten nicht live geprüft")
+        eintragen(Beitrag(0, redner.name, text, _jetzt(), "vorbereitung", ", ".join(vermerke),
+                          seite=redner.seite, ungeprueft=bool(redner.ohne_recherche)))
+
+    def nachtragen(*, nur_stimmen: bool = False) -> None:
+        """Holt Antworten, die erst nach ihrer Frist kamen.
+
+        :param nur_stimmen: waehrend der Abstimmung. Ein spaeter Wortbeitrag
+            stuende sonst hinter den ersten Stimmen und machte sie ungueltig,
+            siehe ``abgegebene_stimmen``.
+        """
+        for offen in list(ausstehend):
+            if nur_stimmen and offen.art != "entscheidung":
+                continue
+            status, notiz = kanal.antwort(offen.redner.name, offen.kennung)
+            if status is None or status in NOCH_OFFEN:
+                continue
+            ausstehend.remove(offen)
+            text = notiz.strip()
+            if status != 200 or not text:
+                continue
+            if offen.art == "vorbereitung":
+                notiz_eintragen(offen.redner, text, spaet=True)
+            else:
+                wortbeitrag(offen.redner, offen.runde, text, offen.art, spaet=True)
+
     def wort_geben(redner: Teilnehmer, runde: int, schluss: bool,
                    abstimmen: bool = False) -> None:
+        art = "entscheidung" if abstimmen else "schlusswort" if schluss else "beitrag"
+        nachtragen(nur_stimmen=abstimmen)
         if beim_wort is not None:
             beim_wort(redner, 0 if schluss or abstimmen else runde)
         auftrag = (abstimmung(diskussion, redner) if abstimmen
@@ -632,24 +789,15 @@ def moderieren(
             aktiv.remove(redner)
             return
         abgabe = uhr() + frist
+        letzte: tuple[int, str] | None = None
         while uhr() < abgabe:
             status, notiz = kanal.antwort(redner.name, kennung)
             if status == 200 and notiz.strip():
-                art = ("entscheidung" if abstimmen else
-                       "schlusswort" if schluss else "beitrag")
-                text = notiz.strip()
-                # Nicht kuerzen - ein abgeschnittener Satz waere schlimmer als ein
-                # langer. Aber vermerken: im Probelauf kamen 253 statt 120 Woerter.
-                wortgrenze = (WOERTER_JE_ENTSCHEIDUNG if abstimmen else
-                              60 if schluss else WOERTER_JE_BEITRAG)
-                woerter = len(text.split())
-                zu_lang = woerter > wortgrenze * 1.5
-                hinweis = f"{woerter} statt höchstens {wortgrenze} Wörter" if zu_lang else ""
-                eintragen(Beitrag(runde, redner.name, text, _jetzt(), art, hinweis,
-                                  seite=redner.seite,
-                                  ungeprueft=bool(redner.ohne_recherche)))
+                wortbeitrag(redner, runde, notiz.strip(), art)
                 return
-            if status is not None:
+            if status in NOCH_OFFEN:
+                letzte = (status, notiz)
+            elif status is not None:
                 text = f"Quittung {status}" + (f": {notiz}" if notiz else " ohne Beitrag")
                 eintragen(Beitrag(runde, redner.name, text, _jetzt(), "fehler"))
                 return
@@ -657,8 +805,9 @@ def moderieren(
                 eintragen(Beitrag(runde, redner.name, "abgebrochen", _jetzt(), "ausgelassen"))
                 return
             schlafen(takt)
-        grund = f"keine Antwort nach {frist:.0f} s"
-        eintragen(Beitrag(runde, redner.name, grund, _jetzt(), "ausgelassen"))
+        ausstehend.append(_Ausstehend(redner, runde, kennung, art))
+        eintragen(Beitrag(runde, redner.name, _ohne_antwort(frist, letzte), _jetzt(),
+                          "ausgelassen"))
 
     def vorbereiten() -> None:
         # Parallel: in der Vorbereitung redet niemand mit niemandem, also muss
@@ -678,21 +827,12 @@ def moderieren(
         while offen and uhr() < abgabe and not stopp.is_set():
             for name, kennung in list(offen.items()):
                 status, notiz = kanal.antwort(name, kennung)
-                if status is None:
+                if status is None or status in NOCH_OFFEN:
                     continue
                 del offen[name]
                 teilnehmer = nach_name[name]
                 if status == 200 and notiz.strip():
-                    text = notiz.strip()
-                    erste = text.splitlines()[0].strip()
-                    if erste.upper().startswith(KEINE_RECHERCHE):
-                        teilnehmer.ohne_recherche = erste[len(KEINE_RECHERCHE):].strip(" :-")
-                        hinweis = "Recherche gescheitert, Fakten nicht live geprüft"
-                    else:
-                        hinweis = ""
-                    eintragen(Beitrag(0, name, text, _jetzt(), "vorbereitung", hinweis,
-                                      seite=teilnehmer.seite,
-                                      ungeprueft=bool(teilnehmer.ohne_recherche)))
+                    notiz_eintragen(teilnehmer, notiz.strip())
                 else:
                     teilnehmer.ohne_recherche = f"Quittung {status}"
                     text = f"Vorbereitung: Quittung {status}" + (f": {notiz}" if notiz else "")
@@ -700,9 +840,12 @@ def moderieren(
             if offen:
                 schlafen(takt)
         # Wer in der Vorbereitung schweigt, diskutiert trotzdem mit - nur ohne Notizen.
-        for name in offen:
+        # Kommen die Notizen noch, traegt nachtragen sie vor dem naechsten Wort ein.
+        for name, kennung in offen.items():
             nach_name[name].ohne_recherche = "keine Antwort"
-            grund = f"Vorbereitung ohne Ergebnis nach {frist_recherche:.0f} s"
+            ausstehend.append(_Ausstehend(nach_name[name], 0, kennung, "vorbereitung"))
+            grund = ("Vorbereitung abgebrochen" if stopp.is_set() else
+                     f"Vorbereitung ohne Ergebnis nach {frist_recherche:.0f} s")
             eintragen(Beitrag(0, name, grund, _jetzt(), "ausgelassen",
                               seite=nach_name[name].seite))
 
@@ -741,11 +884,15 @@ def moderieren(
             wort_geben(redner, diskussion.runden, schluss=True)
 
     # Die Abstimmung zuletzt, unter denselben Bedingungen wie die Schlussworte.
+    # Davor alles Spaete, danach nur noch spaete Stimmen.
+    if ausstehend:
+        nachtragen()
     if diskussion.entscheidung and len(aktiv) >= 2:
         for redner in list(aktiv):
             if stopp.is_set():
                 break
             wort_geben(redner, diskussion.runden, schluss=False, abstimmen=True)
+        nachtragen(nur_stimmen=True)
 
     diskussion.ende = ende
     return diskussion

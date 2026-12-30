@@ -87,7 +87,12 @@ def main() -> None:
     # der Bindings leer, die zur Klassendefinitionszeit entstehen.
     load_locale(args.lang)
     if args.lang != gespeicherte_sprache:
-        einstellungen.speichern({"language": args.lang})
+        # Eine gesperrte Datei darf den Start nicht verhindern, die Sprache gilt
+        # fuer diesen Lauf trotzdem.
+        try:
+            einstellungen.speichern({"language": args.lang})
+        except OSError as fehler:
+            print(f"Settings not saved: {fehler}", file=sys.stderr)
 
     from textual_widgets import (
         erkenne_protokoll,

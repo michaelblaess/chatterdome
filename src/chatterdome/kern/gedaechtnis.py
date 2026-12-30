@@ -74,6 +74,14 @@ ist am 05.08.2026 beim Bau dieses Moduls passiert - dieselbe Falle wie das
 naive Suchen nach Dateinamen, nur eine Ebene tiefer.
 """
 
+_RECALL_HINWEIS = re.compile(re.escape(RECALL_MARKER) + r" \d+ days? old")
+"""Der vollstaendige Hinweis. Der Marker allein steht auch in gelesenem Quelltext,
+etwa in diesem Modul - gemessen am 30.12.2026 bei 6 von 15 Fundstellen."""
+
+_RECALL_SAETZE = frozenset({"user", "attachment"})
+"""Zeilentypen, in denen ein Abruf ankommt. ``api-request-blob`` wiederholt deren
+Inhalt und zaehlte denselben Abruf ein zweites Mal."""
+
 _RECALL_ENDE = "</system-reminder>"
 _RECALL_NAME = re.compile(r"name:\s*([a-z][a-z0-9_\-]*)", re.I)
 _RECALL_ALTER = re.compile(r"is (\d+) days? old")
@@ -361,6 +369,55 @@ class Gedaechtnis:
         return gefunden
 
 
+@dataclass(frozen=True, slots=True)
+class Gedaechtnisort:
+    """Ein Verzeichnis mit Notizen und wie es in der Auswahl heisst."""
+
+    name: str
+    pfad: Path
+
+
+def gedaechtnis_orte(
+    projekte: Path | None = None, claude: Path | None = None
+) -> list[Gedaechtnisort]:
+    """Wo auf diesem Rechner Gedaechtnisnotizen liegen, das eingestellte zuerst.
+
+    Der erste Eintrag kommt aus ``autoMemoryDirectory`` in der settings.json, ohne
+    die Angabe ist es ``~/.claude/memory``. Er steht auch dann in der Liste, wenn
+    der Ordner fehlt - die Oberflaeche soll sagen koennen, wo sie gesucht hat.
+    Danach folgen ``memory-*`` daneben und die Ordner je Projekt.
+    """
+    basis = claude if claude is not None else Path.home() / ".claude"
+    eigene = projekte if projekte is not None else basis / "projects"
+    kandidaten = [_eingestellter_ort(basis)]
+    kandidaten += [p for p in sorted(basis.glob("memory-*")) if p.is_dir()]
+    kandidaten += [p.parent for p in sorted(eigene.glob(f"*/memory/{INDEX_NAME}"))]
+
+    orte: list[Gedaechtnisort] = []
+    gesehen: set[Path] = set()
+    for pfad in kandidaten:
+        # Aufgeloest vergleichen: der Ordner kann ueber eine Verknuepfung
+        # zweimal erreichbar sein.
+        ziel = pfad.resolve()
+        if ziel in gesehen:
+            continue
+        gesehen.add(ziel)
+        name = pfad.parent.name if pfad.parent.parent == eigene else pfad.name
+        orte.append(Gedaechtnisort(name=name, pfad=pfad))
+    return orte
+
+
+def _eingestellter_ort(basis: Path) -> Path:
+    try:
+        roh = json.loads((basis / "settings.json").read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        roh = None
+    wert = roh.get("autoMemoryDirectory") if isinstance(roh, dict) else None
+    if isinstance(wert, str) and wert.strip():
+        return Path(wert.strip()).expanduser()
+    return basis / "memory"
+
+
 # -- Laden --------------------------------------------------------------
 
 
@@ -537,6 +594,8 @@ def zaehle_recalls(projekte: Path, namen: set[str]) -> Recallbericht:
                         satz = json.loads(roh)
                     except ValueError:
                         continue
+                    if not isinstance(satz, dict) or satz.get("type") not in _RECALL_SAETZE:
+                        continue
                     _werte_block_aus(_dokument(satz), bekannt, bericht)
         except OSError:
             continue
@@ -545,8 +604,8 @@ def zaehle_recalls(projekte: Path, namen: set[str]) -> Recallbericht:
 
 def _werte_block_aus(text: str, bekannt: set[str], bericht: Recallbericht) -> None:
     """Sucht in einem Text alle Abrufhinweise und ordnet sie einer Notiz zu."""
-    stelle = text.find(RECALL_MARKER)
-    while stelle >= 0:
+    for hinweis in _RECALL_HINWEIS.finditer(text):
+        stelle = hinweis.start()
         bericht.bloecke += 1
         ende = text.find(_RECALL_ENDE, stelle)
         # Ohne schliessendes Element hinter dem Hinweis weitersuchen, statt
@@ -568,7 +627,6 @@ def _werte_block_aus(text: str, bekannt: set[str], bericht: Recallbericht) -> No
             # Ausschnitte ohne Frontmatter sind nicht zuzuordnen. Sie werden
             # ausgewiesen statt verschwiegen, sonst taeuscht die Summe.
             bericht.unzugeordnet += 1
-        stelle = text.find(RECALL_MARKER, stelle + 1)
 
 
 def uebernimm_recalls(bestand: Gedaechtnis, bericht: Recallbericht) -> None:
