@@ -33,6 +33,9 @@ blossen Arbeiten unterscheidet, ohne eine vierte Ampelfarbe einzufuehren."""
 ROAST_FARBE = "#ff5fa2"
 """Kein Ton der Ampel: der Roast Mode ist kein Zustand der Sitzung."""
 
+NEU_FARBE = "#00d7ff"
+"""Fuer eben gestartete Sitzungen."""
+
 GEFLAGGT = "⚑"
 """Haengt am Namen, solange ``Bescheid, wenn fertig`` eingeschaltet ist."""
 

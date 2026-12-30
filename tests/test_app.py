@@ -687,7 +687,7 @@ class TestNeustart:
 
         def fake_resume(
             session_id: str, verzeichnis: str = "", einstellungen: object = None,
-            *, claude_argumente: object = None,
+            *, im_hintergrund: bool = False,
         ) -> str:
             gerufen.append((session_id, verzeichnis))
             return ""

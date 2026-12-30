@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -95,11 +94,9 @@ async def test_menue_hebt_den_eintrag_hervor(an: bool) -> None:
         assert isinstance(anderer, Text) and ROAST_FARBE not in _farben([anderer])
 
 
-def test_eigener_text_ersetzt_die_vorgabe(tmp_path: Path) -> None:
+def test_eigener_text_ersetzt_die_vorgabe() -> None:
     assert eigenleben.auftrag(True, "de", " Sei knurrig. ") == (
         f"Sei knurrig.\n\n{eigenleben.QUITTUNG['de']}")
-    datei = Path(eigenleben.startargumente("de", tmp_path, "Sei knurrig.")[1])
-    assert datei.read_text(encoding="utf-8") == "Sei knurrig.\n"
     # Nur eine echte Abweichung wird gespeichert, sonst friert die Vorgabe ein.
     assert eigenleben.abweichung(f"{eigenleben.EIN['de']}\n", "de") == ""
     assert eigenleben.abweichung("  ", "de") == ""

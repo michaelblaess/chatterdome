@@ -32,6 +32,7 @@ from chatterdome.tui.widgets import roboter
 from chatterdome.tui.widgets.agenten_anzeige import (
     AMPEL_FARBE,
     BLINK_STIL,
+    NEU_FARBE,
     ROAST_FARBE,
     WARTE_STIL,
     _alter,
@@ -264,7 +265,8 @@ class AgentenKachel(Static):
             self.bei = (ereignis.screen_x, ereignis.screen_y)
 
     def __init__(
-        self, agent: Agent, beschriftung: str, mehrere_rechner: bool, roast: bool = False
+        self, agent: Agent, beschriftung: str, mehrere_rechner: bool, roast: bool = False,
+        neu: bool = False,
     ) -> None:
         super().__init__()
         self.agent = agent
@@ -274,10 +276,11 @@ class AgentenKachel(Static):
         self._post_bis = 0
         self._bild = Bild(Gesicht.WACH)
         self._roast = roast
-        self.setze(agent, beschriftung, mehrere_rechner, roast)
+        self.setze(agent, beschriftung, mehrere_rechner, roast, neu)
 
     def setze(
-        self, agent: Agent, beschriftung: str, mehrere_rechner: bool, roast: bool = False
+        self, agent: Agent, beschriftung: str, mehrere_rechner: bool, roast: bool = False,
+        neu: bool = False,
     ) -> None:
         """Uebernimmt neue Werte, ohne die Kachel neu aufzubauen.
 
@@ -285,6 +288,7 @@ class AgentenKachel(Static):
         :param beschriftung: Wie er angeschrieben wird.
         :param mehrere_rechner: Ob der Rechner dazugeschrieben wird.
         :param roast: Ob die Sitzung im Roast Mode ist.
+        :param neu: Ob sie eben erst gestartet wurde.
         """
         # Gleiche Sitzung, mehr Post: nur dann blinkt der Umschlag. Rueckt durch
         # eine neue Sortierung ein anderer Agent hierher, ist das keine neue Post.
@@ -293,7 +297,8 @@ class AgentenKachel(Static):
         self.agent = agent
         self.beschriftung = beschriftung
         self._roast = roast
-        self.border_title = t("wit.mark") if roast else ""
+        self.border_title = t("new.mark") if neu else t("wit.mark") if roast else ""
+        self.set_class(neu, "neu")
         self._verwaist = agent.verwaist()
         self._zustand_setzen()
         # Ein Rahmentitel wertet Markup aus, der Rechnername kommt aus dem Mesh.
@@ -382,6 +387,11 @@ class AgentenKacheln(ScrollableContainer):
     AgentenKacheln:focus AgentenKachel.markiert {{
         border: heavy $accent;
     }}
+    AgentenKachel.neu, AgentenKacheln:focus AgentenKachel.neu {{
+        border: heavy {NEU_FARBE};
+        border-title-color: {NEU_FARBE};
+        background: {NEU_FARBE} 15%;
+    }}
     """
 
     BINDINGS: ClassVar[list[BindingType]] = [
@@ -438,7 +448,7 @@ class AgentenKacheln(ScrollableContainer):
     # -- Daten ----------------------------------------------------------
 
     def zeigen(self, agenten: Sequence[Agent], beschriftung: Callable[[Agent], str],
-               cursor: int, roast: Collection[str] = ()) -> None:
+               cursor: int, roast: Collection[str] = (), neue: Collection[str] = ()) -> None:
         """Bringt die Kacheln auf den neuen Stand.
 
         Bestehende Kacheln werden wiederverwendet: der Bestand kommt alle paar
@@ -451,14 +461,16 @@ class AgentenKacheln(ScrollableContainer):
         :param beschriftung: Wie ein Agent angeschrieben wird.
         :param cursor: Index des markierten Agenten.
         :param roast: Kennungen der Sitzungen, die im Roast Mode sind.
+        :param neue: Kennungen eben gestarteter Sitzungen.
         """
         rechner = {a.rechner.casefold() for a in agenten}
         mehrere = len(rechner) > 1
         for kachel, agent in zip(self._kacheln, agenten, strict=False):
-            kachel.setze(agent, beschriftung(agent), mehrere, agent.session_id in roast)
+            kachel.setze(agent, beschriftung(agent), mehrere,
+                         agent.session_id in roast, agent.session_id in neue)
         ueberzaehlig = self._kacheln[len(agenten) :]
         neu = [
-            AgentenKachel(a, beschriftung(a), mehrere, a.session_id in roast)
+            AgentenKachel(a, beschriftung(a), mehrere, a.session_id in roast, a.session_id in neue)
             for a in agenten[len(self._kacheln) :]
         ]
         self._kacheln = [*self._kacheln[: len(agenten)], *neu]

@@ -12,6 +12,7 @@ siehe ``kern.terminals`` - dort steht auch, warum.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -28,6 +29,8 @@ from chatterdome.kern.terminals import (
     startdatei,
     vorbereitung,
 )
+from chatterdome.kern.umgebung import EIGENE_KONSOLE
+from chatterdome.tui.wt_tab import aktiver_tab
 
 
 def starte_lokal(
@@ -37,27 +40,58 @@ def starte_lokal(
     *,
     claude_argumente: list[str] | None = None,
     umgebung: dict[str, str] | None = None,
+    im_hintergrund: bool = False,
 ) -> str:
     """Oeffnet ein Terminalfenster und startet dort eine neue Sitzung.
+
+    Der Name wird vorher geholt, damit im Fenster nur noch claude laeuft. Das
+    kostet einen node-Start, also nicht aus dem Oberflaechen-Thread aufrufen.
 
     :param name: gewuenschter Agentenname, leer fuer den naechsten freien.
     :param verzeichnis: Arbeitsverzeichnis, leer fuer das aktuelle.
     :param einstellungen: geladene Einstellungen, sonst werden sie geholt.
-    :param claude_argumente: gehen hinter ``--`` unveraendert an claude, siehe starte.mjs.
+    :param claude_argumente: gehen unveraendert an claude.
     :param umgebung: zusaetzliche Umgebungsvariablen fuer die neue Sitzung.
+    :param im_hintergrund: Der bisherige Tab bleibt vorn, siehe ``wt_tab``.
     :returns: leere Zeichenkette bei Erfolg, sonst die Fehlermeldung.
     """
-    befehl = [*finde_befehl(), "start"]
-    if name:
-        befehl.append(name)
-    if claude_argumente:
-        befehl += ["--", *claude_argumente]
-    return _oeffne(befehl, verzeichnis, einstellungen, umgebung)
+    name, fehler = _name_holen(name)
+    if fehler:
+        return fehler
+    befehl = [_claude(), "-n", name, *(claude_argumente or [])]
+    return _oeffne(befehl, verzeichnis, einstellungen, umgebung,
+                   name=name, im_hintergrund=im_hintergrund)
+
+
+def _claude() -> str:
+    return os.environ.get("CLAUDE_CODE_EXECPATH") or shutil.which("claude") or "claude"
+
+
+def _name_holen(wunsch: str) -> tuple[str, str]:
+    """Der Name fuer die neue Sitzung.
+
+    :param wunsch: leer fuer den naechsten freien.
+    :returns: Name und leere Zeichenkette, oder leer und der Grund.
+    """
+    befehl = [*finde_befehl(), "start", "--name-only", *([wunsch] if wunsch else [])]
+    try:
+        lauf = subprocess.run(  # fester Befehl, keine Shell
+            befehl, capture_output=True, stdin=subprocess.DEVNULL, text=True,
+            encoding="utf-8", errors="replace", timeout=30, check=False,
+            env=saubere_umgebung(), creationflags=EIGENE_KONSOLE,
+        )
+    except (OSError, subprocess.TimeoutExpired) as ausnahme:
+        return "", str(ausnahme)
+    name = lauf.stdout.strip()
+    # Der Name landet in der Startdatei. Dieselbe Form wie NAME_ERLAUBT in vergabe.mjs.
+    if lauf.returncode == 0 and re.fullmatch(r"[A-Za-z0-9-]+", name):
+        return name, ""
+    return "", lauf.stderr.strip() or f"Kein Name fuer die neue Sitzung: {name!r}"
 
 
 def starte_resume(session_id: str, verzeichnis: str = "",
                   einstellungen: dict[str, Any] | None = None,
-                  *, claude_argumente: list[str] | None = None) -> str:
+                  *, im_hintergrund: bool = False) -> str:
     """Setzt eine bestehende Sitzung in einem neuen Terminalfenster fort.
 
     Bewusst NICHT ueber ``chatterdome start``: das vergibt einen Namen aus dem
@@ -67,14 +101,13 @@ def starte_resume(session_id: str, verzeichnis: str = "",
     Agent kommt also unter seinem alten Namen zurueck.
 
     :param session_id: Kennung der fortzusetzenden Sitzung.
-    :param claude_argumente: weitere Argumente fuer claude.
+    :param im_hintergrund: Der bisherige Tab bleibt vorn, siehe ``wt_tab``.
     :returns: leere Zeichenkette bei Erfolg, sonst die Fehlermeldung.
     """
     if not session_id:
         return "Keine Sitzungskennung bekannt - ohne sie gibt es nichts fortzusetzen."
-    claude = os.environ.get("CLAUDE_CODE_EXECPATH") or shutil.which("claude") or "claude"
-    befehl = [claude, "--resume", session_id, *(claude_argumente or [])]
-    return _oeffne(befehl, verzeichnis, einstellungen)
+    return _oeffne([_claude(), "--resume", session_id], verzeichnis, einstellungen,
+                   im_hintergrund=im_hintergrund)
 
 
 def _oeffne(
@@ -82,6 +115,9 @@ def _oeffne(
     verzeichnis: str,
     einstellungen: dict[str, Any] | None,
     umgebung: dict[str, str] | None = None,
+    *,
+    name: str = "",
+    im_hintergrund: bool = False,
 ) -> str:
     """Gemeinsamer Weg: Startdatei schreiben, Terminal damit oeffnen."""
     werte = einstellungen if einstellungen is not None else Einstellungen().laden()
@@ -94,11 +130,13 @@ def _oeffne(
         # PowerShell-Terminals brauchen eine .ps1 mit PowerShell-Syntax; cmd
         # eine .cmd. Die Vorbereitungsbefehle richten sich danach.
         ps = ist_powershell(terminal.schluessel)
-        datei = startdatei(vorbereitung(werte, ps), ordner, befehl, ps)
+        datei = startdatei(vorbereitung(werte, ps), ordner, befehl, ps, name)
+        # Erst jetzt fragen: vorn bleiben soll, was in diesem Moment vorn ist.
+        zurueck = aktiver_tab() if im_hintergrund and terminal.schluessel == "wt" else None
         # Der Terminalname stammt aus der festen Liste in kern.terminals,
         # die Nutzereingaben stehen in der Startdatei - nicht in der Zeile.
         subprocess.Popen(
-            _zeile(terminal, datei, ordner),
+            _zeile(terminal, datei, ordner, zurueck),
             env={**saubere_umgebung(), **(umgebung or {})},
             close_fds=True,
             start_new_session=sys.platform != "win32",
@@ -145,8 +183,12 @@ def saubere_umgebung() -> dict[str, str]:
     }
 
 
-def _zeile(terminal: Terminal, datei: Path, ordner: str) -> list[str]:
-    """Baut den Aufruf, der das Terminal mit der Startdatei oeffnet."""
+def _zeile(terminal: Terminal, datei: Path, ordner: str,
+           zurueck: int | None = None) -> list[str]:
+    """Baut den Aufruf, der das Terminal mit der Startdatei oeffnet.
+
+    :param zurueck: Tab des Windows Terminals, der danach wieder vorn steht.
+    """
     pfad = str(datei)
     programm = shutil.which(terminal.programm) or terminal.programm
 
@@ -154,7 +196,8 @@ def _zeile(terminal: Terminal, datei: Path, ordner: str) -> list[str]:
         # wt beginnt an jedem Semikolon einen neuen Befehl, auch in einem Pfad.
         ordner = ordner.replace(";", "\\;")
         # -w 0 haengt den Tab an ein bereits offenes Fenster an.
-        return [programm, "-w", "0", "nt", "-d", ordner, "cmd", "/k", pfad]
+        danach = [] if zurueck is None else [";", "focus-tab", "-t", str(zurueck)]
+        return [programm, "-w", "0", "nt", "-d", ordner, "cmd", "/k", pfad, *danach]
     if terminal.schluessel in {"wezterm", "wezterm-linux"}:
         # start --cwd oeffnet ein neues Fenster im gewuenschten Verzeichnis.
         if sys.platform == "win32":
