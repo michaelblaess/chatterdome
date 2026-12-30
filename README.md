@@ -69,6 +69,14 @@ https://github.com/user-attachments/assets/c0456572-c8f9-4da3-a7f3-c49b322cc195
   archive. The name of this app was found this way.
 - **Full-text search** across all transcripts of Claude Code and the Codex CLI.
 - **A message bus** between sessions, with state, receipts and expiry.
+- **Waiting sessions stand out.** A session waiting for an approval or an answer moves to the
+  top of the list, with the reason next to it. `w` jumps to the next one. If you like, it also
+  sends a [notification to your phone](#notifications-on-your-phone).
+- **Tell me when it is done.** Switch it on in an agent's context menu and the app notifies you
+  once, as soon as the agent has finished. This works while the app is open.
+- **Subscription usage.** The 5-hour and the 7-day window are shown in the frame above the tabs
+  once a session on this machine has reported them.
+- **Shared directories.** When two sessions work in the same directory, `⧉` marks it.
 - **Theming.** 62 themes, `t` cycles through them.
 - **SQLite as storage.** The message bus, the search index and the discussion archive are local
   SQLite files. No database server.
@@ -153,8 +161,8 @@ which is not an error. `chatterdome status --mesh` shows whether the other machi
 - **Starting and stopping only work on the local machine.** Across the mesh you can send
   tasks, restart a session, update Claude Code and take screenshots, but not start or stop an
   agent.
-- **On Windows a task waits for the next reply.** macOS and Linux deliver it right away through
-  a socket, see [Instant delivery](#instant-delivery).
+- **Instant delivery needs a current Claude Code.** Without the session's inbox a task waits for
+  its next reply, see [Instant delivery](#instant-delivery).
 - **The statistics are a lower bound.** They only know the transcripts that still exist.
 
 ## A web version is on its way
@@ -192,8 +200,11 @@ chatterdome status --json       # machine readable
 chatterdome watch 2 --json      # NDJSON stream for tooling
 chatterdome start [name]        # new session, named in the tab title
 chatterdome stop <name>         # end a session
+chatterdome reset-names         # forget names no running session holds any more
+chatterdome notify "title" "text"  # notification to your phone, if set up
 
 chatterdome send Klara "Please run the tests" --erwartet-quittung
+chatterdome send all "..."      # one task for every session running here
 chatterdome auftraege           # what is waiting for me
 chatterdome ack <id> 200 "done"
 chatterdome hilfe               # all commands
@@ -379,6 +390,24 @@ transcripts contain is counted.
 
 The tab is strictly read-only. It changes and deletes nothing.
 
+## Notifications on your phone
+
+When a session waits for an approval or aborts, Chatterdome can report it to a service built
+like [ntfy](https://ntfy.sh). **It is off by default.** Two steps:
+
+1. Put the address into `~/.chatterdome/meldung.json`:
+
+   ```json
+   {"url": "https://<server>/<topic>"}
+   ```
+
+2. Add the hook to `~/.claude/settings.json`, the block is in
+   [`skills/operator/SKILL.md`](skills/operator/SKILL.md).
+
+Only the agent name, the machine and a fixed category such as "waiting for an approval" leave
+the machine, never a prompt, command, path or answer. A session reports at most once a minute.
+Anyone who knows the address can read along, so treat it like a password.
+
 ## SSH: interactive versus one-shot
 
 A difference that catches everyone once:
@@ -422,14 +451,14 @@ For a long time a running **interactive** Claude session had no external inbox. 
 ever started from user input - an architectural boundary of Claude Code that no transport could
 work around, neither a terminal trick nor HTTP.
 
-**On macOS and Linux that stopped being true with Claude Code 2.1.224.** Every session binds a
-Unix socket there that accepts writes from outside, and the bus uses it - see
-[Instant delivery](#instant-delivery). On **native Windows** the boundary still stands.
+**That stopped being true with Claude Code 2.1.224 (macOS, Linux) and 2.1.234 (native
+Windows).** Every session opens an inbox that accepts writes from outside: a Unix socket, or a
+named pipe on Windows. The bus uses it - see [Instant delivery](#instant-delivery).
 
 The split into two classes remains useful regardless:
 
-- **Interactive sessions** are your working windows. They are **observed**, not driven. On
-  macOS and Linux a task reaches them right away, on Windows it waits for the next stop hook.
+- **Interactive sessions** are your working windows. They are **observed**, not driven. A
+  task reaches them right away, or at the next stop hook if there is no open inbox.
 - **Task agents** are started on demand (`claude -p`, headless), do one job and are gone.
   Those are remote controllable, that is their whole point.
 
@@ -440,21 +469,27 @@ Controlled by the `zustellung` setting:
 
 | Value | Behaviour |
 |---|---|
-| `auto` | Default. Straight through the inbox socket where one exists (macOS, Linux), stop hook otherwise. |
+| `auto` | Default. Straight through the session's inbox where one exists, stop hook otherwise. |
 | `socket` | Instant only. If it fails you get a warning - the task is still queued. |
-| `stop-hook` | Always the previous route. The only one available on Windows anyway. |
+| `stop-hook` | Always the previous route. |
 
 ```bash
-chatterdome bus config zustellung socket
+chatterdome config zustellung socket
 ```
 
 **Prerequisite:** `~/.claude/settings.json` needs `"crossSessionInbound": "accept"`. Without it
 a session running in bypass mode holds every outside injection for approval and shows a dialog
-instead. On Windows the setting does nothing and does no harm.
+instead.
 
 Across machines the route is unchanged: ssh inside the tailnet. Only the last metre on the
 target machine becomes instant, because that is where the socket lives - the sender cannot
 know it.
+
+### Ended sessions
+
+If the session behind a name is no longer running, `send` says so and stores nothing. If you
+mean the name rather than the session, use `--rolle`: the task then goes to whoever carries the
+name next.
 
 ### The same name on two machines
 
@@ -468,7 +503,7 @@ chatterdome send Petra@SERVER "..."
 
 While the name is unique across the mesh, plain `send Petra` keeps working. Once it is not, the
 bus stops and names both variants instead of silently picking one. The table renders such names
-as `Petra@WORKSTATION`, and `chatterdome bus doctor` lists them.
+as `Petra@WORKSTATION`, and `chatterdome doctor` lists them.
 
 ### Stale sessions
 

@@ -71,6 +71,14 @@ https://github.com/user-attachments/assets/c0456572-c8f9-4da3-a7f3-c49b322cc195
   jede Diskussion landet in einem Archiv. Der Name dieser App ist so entstanden.
 - **Volltextsuche** über alle Transkripte von Claude Code und der Codex CLI.
 - **Ein Message-Bus** zwischen den Sitzungen, mit Zustand, Quittungen und Verfall.
+- **Wartende Sitzungen fallen auf.** Eine Sitzung, die auf eine Freigabe oder eine Antwort
+  wartet, steht oben in der Liste, mit dem Grund dahinter. `w` springt zur nächsten. Auf Wunsch
+  kommt dazu eine [Meldung aufs Handy](#meldung-aufs-handy).
+- **Bescheid, wenn fertig.** Im Kontextmenü eines Agenten einschalten, dann meldet sich die
+  Oberfläche einmal, sobald er mit der Arbeit durch ist. Das geht, solange sie offen ist.
+- **Verbrauch des Abos.** Das 5-Stunden- und das 7-Tage-Fenster stehen im Rahmen über den
+  Reitern, sobald eine Sitzung auf diesem Rechner sie gemeldet hat.
+- **Geteilte Ordner.** Arbeiten zwei Sitzungen im selben Ordner, steht `⧉` davor.
 - **Theming.** 62 Themes, `t` schaltet durch.
 - **SQLite als Speicher.** Message-Bus, Suchindex und Diskussionsarchiv sind lokale
   SQLite-Dateien. Kein Datenbankserver.
@@ -160,8 +168,8 @@ ist kein Fehler. `chatterdome status --mesh` zeigt, ob die anderen Rechner antwo
 - **Starten und Stoppen gehen nur auf dem eigenen Rechner.** Über Rechnergrenzen kannst Du
   Aufträge schicken, eine Sitzung neu starten, Claude Code aktualisieren und Screenshots holen,
   aber keinen Agenten starten oder beenden.
-- **Unter Windows wartet ein Auftrag auf die nächste Antwort.** macOS und Linux stellen ihn
-  sofort über einen Socket zu, siehe [Sofortzustellung](#sofortzustellung).
+- **Sofortzustellung braucht ein aktuelles Claude Code.** Ohne den Eingang der Sitzung wartet
+  ein Auftrag auf ihre nächste Antwort, siehe [Sofortzustellung](#sofortzustellung).
 - **Die Statistik ist eine Untergrenze.** Sie kennt nur die Transkripte, die noch da sind.
 
 ## Eine Webversion ist in Arbeit
@@ -199,8 +207,11 @@ chatterdome status --json       # maschinenlesbar
 chatterdome watch 2 --json      # NDJSON-Strom für Werkzeuge
 chatterdome start [Name]        # neue Instanz mit Namen im Tab-Titel
 chatterdome stop <Name>         # Instanz beenden
+chatterdome reset-names         # Namen vergessen, die keine laufende Sitzung mehr trägt
+chatterdome notify "Titel" "Text"  # Meldung aufs Handy, wenn eingerichtet
 
 chatterdome send Klara "Bitte Tests laufen lassen" --erwartet-quittung
+chatterdome send all "..."      # je ein Auftrag an jede laufende Sitzung hier
 chatterdome auftraege           # was liegt für mich an
 chatterdome ack <id> 200 "erledigt"
 chatterdome hilfe               # alle Befehle
@@ -404,15 +415,16 @@ Eine laufende **interaktive** Claude-Sitzung hatte lange keinen externen Eingang
 entstand ausschließlich durch eine Eingabe des Benutzers - eine Architekturgrenze von Claude
 Code, an der kein Transport etwas änderte, weder ein Terminal noch HTTP.
 
-**Auf macOS und Linux gilt das seit Claude Code 2.1.224 nicht mehr.** Jede Sitzung bindet dort
-einen Unix-Socket, in den von außen geschrieben werden darf, und der Bus nutzt ihn - siehe
-[Sofortzustellung](#sofortzustellung). Auf **nativem Windows** bleibt die Grenze bestehen.
+**Das gilt seit Claude Code 2.1.224 (macOS, Linux) und 2.1.234 (natives Windows) nicht mehr.**
+Jede Sitzung öffnet einen Eingang, in den von außen geschrieben werden darf: einen Unix-Socket
+oder unter Windows eine Named Pipe. Der Bus nutzt ihn - siehe
+[Sofortzustellung](#sofortzustellung).
 
 Die Trennung in zwei Klassen bleibt trotzdem sinnvoll:
 
 - **Interaktive Sitzungen** sind Michaels Arbeitsfenster. Sie werden **beobachtet**, nicht
-  gesteuert. Auf macOS und Linux erreicht ein Auftrag sie sofort, auf Windows liegt er bis zum
-  nächsten Stop-Hook.
+  gesteuert. Ein Auftrag erreicht sie sofort, ohne offenen Eingang spätestens beim nächsten
+  Stop-Hook.
 - **Auftrags-Agenten** werden bei Bedarf gestartet (`claude -p`, headless), erledigen eine
   Sache und sind wieder weg. Sie sind fernsteuerbar, das ist ihr Zweck.
 
@@ -423,20 +435,26 @@ zu bleiben. Gesteuert über die Einstellung `zustellung`:
 
 | Wert | Verhalten |
 |---|---|
-| `auto` | Vorgabe. Sofort über den Inbox-Socket, wo es den gibt (macOS, Linux), sonst Stop-Hook. |
+| `auto` | Vorgabe. Sofort über den Eingang der Sitzung, wo es den gibt, sonst Stop-Hook. |
 | `socket` | Nur sofort. Klappt es nicht, gibt es eine Warnung - der Auftrag liegt trotzdem bereit. |
-| `stop-hook` | Immer der bisherige Weg. Auf Windows ohnehin der einzige. |
+| `stop-hook` | Immer der bisherige Weg. |
 
 ```bash
-chatterdome bus config zustellung socket
+chatterdome config zustellung socket
 ```
 
 **Voraussetzung:** In `~/.claude/settings.json` muss `"crossSessionInbound": "accept"` stehen.
 Ohne das hält eine Sitzung im Bypass-Modus jede Einspeisung von außen zur Freigabe zurück und
-zeigt stattdessen einen Dialog. Auf Windows ist die Einstellung wirkungslos und schadet nicht.
+zeigt stattdessen einen Dialog.
 
 Über Rechnergrenzen bleibt der Weg unverändert ssh im Tailnet. Nur der letzte Meter auf dem
 Zielrechner wird sofort - dort kennt der Bus den Socket, der Absender kann ihn nicht kennen.
+
+### Beendete Sitzungen
+
+Läuft die Sitzung hinter einem Namen nicht mehr, sagt `send` das und legt nichts ab. Wer den
+Namen meint und nicht die Sitzung, nimmt `--rolle`: Den Auftrag bekommt dann, wer den Namen als
+Nächstes trägt.
 
 ### Derselbe Name auf zwei Rechnern
 
@@ -450,7 +468,7 @@ chatterdome send Petra@SERVER "..."
 
 Ist der Name im Mesh eindeutig, bleibt `send Petra` wie bisher. Ist er doppelt, bricht der Bus
 ab und nennt beide Fassungen, statt still eine zu wählen. Die Tabelle zeigt solche Namen als
-`Petra@WORKSTATION`, und `chatterdome bus doctor` listet sie auf.
+`Petra@WORKSTATION`, und `chatterdome doctor` listet sie auf.
 
 ### Verwaiste Sitzungen
 
@@ -470,6 +488,24 @@ das vorschlägt. Der Befehl wird auch ohne das Feature erkannt und meldet dann n
 or other Claude sessions", denn er listet auch Subagenten. Belastbar sind die Zeile
 `Peer address` in `/status` und von außen `ss -xlp | grep cc-socks`. Ein erneuter Test ist für
 Ende August 2026 vorgesehen.
+
+## Meldung aufs Handy
+
+Wartet eine Sitzung auf eine Freigabe oder bricht sie ab, kann Chatterdome das an einen Dienst
+nach Bauart von [ntfy](https://ntfy.sh) melden. **Ab Werk ist das aus.** Zwei Schritte:
+
+1. Die Adresse in `~/.chatterdome/meldung.json` eintragen:
+
+   ```json
+   {"url": "https://<server>/<thema>"}
+   ```
+
+2. Den Hook in `~/.claude/settings.json` ergänzen, der Block steht in
+   [`skills/operator/SKILL.md`](skills/operator/SKILL.md).
+
+Hinaus gehen nur Agentenname, Rechner und eine feste Kategorie wie "wartet auf eine Freigabe",
+nie Prompt, Befehl, Pfad oder Antwort. Dieselbe Sitzung meldet sich höchstens einmal je Minute.
+Wer die Adresse kennt, kann mitlesen, sie gehört also behandelt wie ein Passwort.
 
 ## SSH: interaktiv oder mit Befehl
 
