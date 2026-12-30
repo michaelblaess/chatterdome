@@ -171,19 +171,37 @@ class TestZeitachse:
             panel = app.query_one(VerlaufPanel)
             viele = [_e(i, "agent", f"Antwort {i}") for i in range(100, 140)]
             panel.gespraech_zeigen("P", _g(*viele, anfang=100))
-            await _bis(pilot, lambda: panel.max_scroll_y > 0 and panel.am_ende)
+            await _bis(pilot, lambda: 0 < panel.max_scroll_y == panel.scroll_y)
+            vorher = panel.max_scroll_y
             panel.gespraech_zeigen("P", _g(*viele, _e(140, "agent", "neu"), anfang=100))
-            await _bis(pilot, lambda: len(panel.query(Blase)) == 41 and panel.am_ende)
+            await _bis(pilot, lambda: vorher < panel.max_scroll_y == panel.scroll_y)
 
             panel.scroll_to(y=30, animate=False)
             await _bis(pilot, lambda: panel.scroll_y == 30)
             blase = next(b for b in panel.query(Blase) if b.region.y >= panel.region.y)
             stelle = blase.region.y
-            davor = [_e(i, "nutzer", f"Frage {i}") for i in range(80, 100)]
+            davor = [_e(i, "agent", f"Davor {i}") for i in range(80, 100)]
             panel.gespraech_zeigen(
                 "P", _g(*davor, *viele, _e(140, "agent", "neu"), anfang=80))
-            await _bis(pilot, lambda: panel.scroll_y > 30)
+            await _bis(pilot, lambda: panel.scroll_y > 30 and blase.region.y == stelle)
+            for _ in range(5):
+                await pilot.pause(0.02)
             assert blase.region.y == stelle
+
+    async def test_hochblaettern_gewinnt_gegen_neues(self) -> None:
+        app = NurVerlauf()
+        async with app.run_test(size=(80, 20)) as pilot:
+            panel = app.query_one(VerlaufPanel)
+            viele = [_e(i, "agent", f"A {i}") for i in range(40)]
+            panel.gespraech_zeigen("P", _g(*viele))
+            await _bis(pilot, lambda: 0 < panel.max_scroll_y == panel.scroll_y)
+            # Neues trifft ein, und noch vor dem Zeichnen wird geblaettert.
+            panel.gespraech_zeigen("P", _g(*viele, _e(40, "agent", "neu")))
+            panel.scroll_to(y=10, animate=False, immediate=True)
+            await _bis(pilot, lambda: len(panel.query(Blase)) == 41)
+            for _ in range(5):
+                await pilot.pause(0.02)
+            assert panel.scroll_y == 10
 
     async def test_bleibt_am_ende_wenn_der_platz_schrumpft(self) -> None:
         app = NurVerlauf()

@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from textual.app import App
 
 from chatterdome import i18n
 from chatterdome.kern import absturz
@@ -32,3 +33,9 @@ def _eigene_einstellungen(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Pa
     # hinterlassen - vorher landeten solche Zeilen in ~/.claude-sanctuary.
     monkeypatch.setattr(absturz, "PROTOKOLL", tmp_path / "fault.log")
     return datei
+
+
+@pytest.fixture(autouse=True)
+def _meldungen_bleiben(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Meldungen verfallen nach 5 Sekunden, auf einem langsamen Rechner mitten im Test."""
+    monkeypatch.setattr(App, "NOTIFICATION_TIMEOUT", 600)

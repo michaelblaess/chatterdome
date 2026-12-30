@@ -27,6 +27,7 @@ from chatterdome.debatte_ablauf import Ergebnis
 from chatterdome.kern.debatte import Diskussion, Teilnehmer
 from chatterdome.kern.diskussionsarchiv import Eintrag
 from chatterdome.kern.modelle import Agent, Auftrag, Bestand, Ereignis, Namenspool
+from chatterdome.kern.suche import Bilanz
 from chatterdome.tui.app import ChatterdomeApp
 from chatterdome.tui.screens.bestaetigung_screen import BestaetigungScreen
 from chatterdome.tui.screens.rundruf_screen import RundrufErgebnis
@@ -517,22 +518,33 @@ class TestEinstellungenWirken:
     ) -> None:
         app = _app(StilleQuelle())
         laeufe: list[int] = []
-        echt = app._suchindex.aktualisiere
 
         def gezaehlt(*args: Any, **werte: Any) -> Any:
+            # Nur zaehlen. Der echte Lauf laese alle Transkripte dieses Rechners ein.
             laeufe.append(1)
-            return echt(*args, **werte)
+            return Bilanz()
 
         monkeypatch.setattr(app._suchindex, "aktualisiere", gezaehlt)
+        angekommen: list[str | None] = []
+        geoeffnet = ChatterdomeApp.on_tabbed_content_tab_activated
+
+        def gemerkt(selbst: ChatterdomeApp, ereignis: Any) -> None:
+            geoeffnet(selbst, ereignis)
+            angekommen.append(ereignis.pane.id)
+
+        monkeypatch.setattr(ChatterdomeApp, "on_tabbed_content_tab_activated", gemerkt)
         async with app.run_test(size=(160, 50)) as pilot:
-            # Auch auf den erwarteten Lauf warten: unter Last kommt TabActivated spaeter
-            # an als die erste Abfrage, und der Reiter waere schon wieder gewechselt.
-            for ziel, erwartet in (("tab-suche", 1), ("tab-agenten", 1), ("tab-suche", 2)):
+            # Je Wechsel auf sein TabActivated warten: unter Last kommt es spaeter als
+            # die erste Abfrage, und der Reiter waere schon wieder gewechselt.
+            # Auch der Reiter vom Start meldet sich, und zwar erst nach dem Aufbau.
+            # Der Fokus auf der Agentenliste holt ihn sonst noch einmal nach vorn.
+            await _bis(pilot, lambda: bool(angekommen) and app.focused is not None)
+            await _ruhe(pilot)
+            for ziel in ("tab-suche", "tab-agenten", "tab-suche"):
+                angekommen.clear()
                 app._wechsle_reiter(ziel)
-                for _ in range(200):
-                    await pilot.pause(0.02)
-                    if len(laeufe) >= erwartet and not app._index_laeuft:
-                        break
+                await _bis(pilot, lambda: bool(angekommen) and not app._index_laeuft)
+                assert angekommen == [ziel]
             assert len(laeufe) == 2
 
 

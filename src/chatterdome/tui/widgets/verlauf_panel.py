@@ -19,6 +19,7 @@ from rich.text import Text
 from textual.app import ComposeResult
 from textual.containers import VerticalScroll
 from textual.events import Click
+from textual.geometry import Size
 from textual.message import Message
 from textual.widgets import Static
 
@@ -126,6 +127,9 @@ class VerlaufPanel(VerticalScroll):
         self._partner = ""
         self._gespraech = Gespraech()
         self._sitzung = ""
+        self._halt: tuple[Blase, int] | None = None
+        """Blase und ihr Platz, solange darueber etwas eingefuegt wird."""
+
         self._folgt = True
         """Ob die Ansicht am Ende klebt. Erst Hochblaettern loest sie."""
 
@@ -273,7 +277,6 @@ class VerlaufPanel(VerticalScroll):
             return
 
         am_ende = ans_ende or not self._blasen or self.am_ende
-        abstand = self.max_scroll_y - self.scroll_y
         if not self._blasen:
             for kind in list(self.children):
                 kind.remove()
@@ -314,14 +317,42 @@ class VerlaufPanel(VerticalScroll):
 
         if am_ende and (geaendert or ans_ende):
             self._folgt = True
-            self.scroll_end(animate=False)
+            self.call_after_refresh(self._folgen)
         elif vor_erster:
-            # Oben kam etwas dazu. Der Abstand zum Ende haelt die Zeile fest,
-            # die gerade gelesen wird.
-            self.call_after_refresh(self._abstand_halten, abstand)
+            # Oben kam etwas dazu. Um so viel, wie die bisher erste Blase dadurch
+            # nach unten rutscht, wandert die Ansicht mit.
+            self._halt = (bleibt[0], bleibt[0].virtual_region.bottom)
+            self.call_after_refresh(self._zeile_halten)
 
-    def _abstand_halten(self, abstand: float) -> None:
-        self.scroll_to(y=max(0, self.max_scroll_y - abstand), animate=False)
+    def _folgen(self) -> None:
+        # Erst hier entscheiden: scroll_end() verschiebt sich selbst auf nach dem
+        # Zeichnen und risse zurueck, wer inzwischen hochgeblaettert hat.
+        if self._folgt:
+            self.scroll_to(y=self.max_scroll_y, animate=False, immediate=True)
+
+    def _zeile_halten(self) -> None:
+        if self._halt is None:
+            return
+        blase, vorher = self._halt
+        if self._folgt or not blase.is_attached:
+            self._halt = None
+            return
+        # Die Unterkante: die Blase selbst verliert ihre Kopfzeile, wenn davor eine
+        # Antwort desselben Agenten auftaucht.
+        jetzt = blase.virtual_region.bottom
+        if jetzt != vorher:
+            self._halt = (blase, jetzt)
+            self.scroll_to(y=self.scroll_y + jetzt - vorher, animate=False, immediate=True)
+        davor = self._blasen[:self._blasen.index(blase)] if blase in self._blasen else []
+        # Bis alles darueber Platz hat, meldet sich jede Groessenaenderung wieder.
+        # Auch Entferntes nimmt bis dahin noch Platz weg.
+        fertig = len(self.query(Blase)) == len(self._blasen)
+        if fertig and all(b.region.height for b in davor):
+            self._halt = None
+
+    def watch_virtual_size(self, _alt: Size, _neu: Size) -> None:
+        if self._halt is not None:
+            self.call_after_refresh(self._zeile_halten)
 
     def _leerhinweis(self) -> str:
         if self.etwas_ausgeblendet:
@@ -345,7 +376,7 @@ class VerlaufPanel(VerticalScroll):
         # Der Recap darueber waechst erst, wenn der Verlauf schon steht. Ohne das
         # laege die letzte Zeile dann unter dem Rand.
         if self._folgt and self._blasen:
-            self.scroll_end(animate=False)
+            self.call_after_refresh(self._folgen)
 
     def watch_scroll_y(self, alt: float, neu: float) -> None:
         super().watch_scroll_y(alt, neu)
