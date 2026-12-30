@@ -98,9 +98,9 @@ class HinweisPanel(Vertical):
     def zeigen(self, hinweise: list[Hinweis], name: Callable[[Agent], str]) -> None:
         gezeigt = hinweise[:HOECHSTENS]
         texte = [(h.regel, hinweistext(h, name)) for h in gezeigt]
-        self.border_title = t("hint.title")
         rest = len(hinweise) - len(gezeigt)
-        self.border_subtitle = t("hint.more", anzahl=rest) if rest else ""
+        titel = t("hint.title")
+        self.border_title = f"{titel} ({t('hint.more', anzahl=rest)})" if rest else titel
         self.set_class(not gezeigt, "-leer")
         if texte == self._texte:
             # Nur die Daten erneuern: ein Neuaufbau naehme der Zeile alle paar

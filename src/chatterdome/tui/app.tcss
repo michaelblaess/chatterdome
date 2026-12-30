@@ -210,18 +210,26 @@ Fruehere:hover {
 
 #hinweise {
     max-height: 8;
-    padding: 0 1;
-    border: round $warning 60%;
-    border-title-color: $warning;
+    padding: 0;
+    /* Festes Gelb wie bei "wartet", keine Themenfarbe: im goldenen Theme sah der
+       Rahmen aus wie jeder andere. Gefuellt statt Linie, damit der Block mit den
+       Kanten der Tabelle abschliesst. */
+    border-top: panel #f1c40f;
+    border-title-color: #1e1e1e;
+    border-title-style: bold;
+    background: #f1c40f 20%;
 }
 
 .hinweis {
     height: auto;
+    padding: 0 1;
+    color: $text;
 }
 
 .hinweis:hover,
 .hinweis:focus {
-    background: $primary 30%;
+    background: #f1c40f 45%;
+    text-style: bold;
 }
 
 /* Auf einem niedrigen Schirm gehoeren die Zeilen den Agenten. */

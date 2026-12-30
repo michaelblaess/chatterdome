@@ -245,6 +245,8 @@ class TestOberflaeche:
             liste = app.query_one("#agenten-kacheln" if ansicht == "kacheln" else "#agenten-daten")
             assert liste.size.height >= (11 if ansicht == "kacheln" else 4)
             if sichtbar:
+                assert (panel.region.x, panel.region.right) == (
+                    liste.region.x, liste.region.right), "buendig mit der Liste"
                 for zeile in app.query(HinweisZeile):
                     assert panel.region.contains_region(zeile.region)
 
