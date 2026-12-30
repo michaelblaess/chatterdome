@@ -67,6 +67,7 @@ from chatterdome.kern.modelle import (
 from chatterdome.kern.protokolle import Quelle
 from chatterdome.kern.sicherung import Ungesichert, nur_lokal
 from chatterdome.kern.statistik import Statistik, lade_statistik
+from chatterdome.kern.steuerzeichen import ohne_steuerzeichen
 from chatterdome.kern.suche import Bilanz, Suchindex
 from chatterdome.kern.terminals import finde
 from chatterdome.kern.umgebung import rechnername
@@ -466,7 +467,8 @@ class ChatterdomeApp(CrashGuard, ClickableLinksMixin, LogRouter, App[None]):
         Fast jede Meldung traegt einen Namen, einen Pfad oder eine Fehlerausgabe.
         Textual liest sie sonst als Markup, und ``[/x]`` darin beendet die App.
         """
-        super().notify(message, title=title, severity=severity, timeout=timeout, markup=markup)
+        super().notify(ohne_steuerzeichen(message), title=title, severity=severity,
+                       timeout=timeout, markup=markup)
 
     # -- Verweise -------------------------------------------------------
 

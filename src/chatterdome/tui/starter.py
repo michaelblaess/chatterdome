@@ -29,7 +29,7 @@ from chatterdome.kern.terminals import (
     startdatei,
     vorbereitung,
 )
-from chatterdome.kern.umgebung import EIGENE_KONSOLE
+from chatterdome.kern.umgebung import EIGENE_KONSOLE, ohne_suchsperre
 from chatterdome.tui.wt_tab import aktiver_tab
 
 
@@ -137,7 +137,7 @@ def _oeffne(
         # die Nutzereingaben stehen in der Startdatei - nicht in der Zeile.
         subprocess.Popen(
             _zeile(terminal, datei, ordner, zurueck),
-            env={**saubere_umgebung(), **(umgebung or {})},
+            env={**ohne_suchsperre(saubere_umgebung()), **(umgebung or {})},
             close_fds=True,
             start_new_session=sys.platform != "win32",
         )

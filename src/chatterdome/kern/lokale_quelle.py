@@ -32,7 +32,7 @@ from chatterdome.kern.modelle import (
     Limits,
     Namenspool,
 )
-from chatterdome.kern.steuerzeichen import bereinigt
+from chatterdome.kern.steuerzeichen import bereinigt, ohne_steuerzeichen
 from chatterdome.kern.transkripte import claude_transkript
 
 ZEITGRENZE = 25.0
@@ -614,8 +614,8 @@ def _limits(roh: Any) -> Limits | None:
 
 
 def _ohne_farbe(text: str) -> str:
-    """Entfernt ANSI-Farbcodes aus einer Meldung."""
-    return FARBCODE.sub("", text)
+    """Entfernt ANSI-Farbcodes und uebrige Steuerzeichen aus einer Meldung."""
+    return ohne_steuerzeichen(FARBCODE.sub("", text))
 
 
 def _kernfehler(zeilen: list[str]) -> str:
