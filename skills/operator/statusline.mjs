@@ -13,7 +13,9 @@
 // dagegen schon - dieselbe Begruendung wie beim Bus-Hook.
 
 import { homedir } from 'node:os';
-import { ladeNamen } from './pool.mjs';
+import { dirname } from 'node:path';
+import { ladeNamen, namenDatei } from './pool.mjs';
+import { merkeLimits } from './limits.mjs';
 
 const GRAU = '\x1b[38;5;244m';
 const CYAN = '\x1b[38;5;80m';
@@ -103,3 +105,7 @@ const prozent = Math.floor((d.context_window && d.context_window.used_percentage
 if (prozent > 0) teile.push(`${kontextFarbe(prozent)}${prozent}% Kontext${R}`);
 
 process.stdout.write(teile.join(`${GRAU} · ${R}`));
+
+// Die Nutzungsgrenzen des Kontos bekommt nur die Statuszeile zu sehen, siehe
+// limits.mjs. Erst nach der Ausgabe - die Zeile geht vor.
+try { merkeLimits(dirname(namenDatei()), d.rate_limits); } catch { /* Komfort */ }

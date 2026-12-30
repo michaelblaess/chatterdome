@@ -116,16 +116,31 @@ describe('Verfall', () => {
     assert.equal(auftrag(db, 'uralt').zustand, 'submitted');
   });
 
-  test('greift auch bei einem Auftrag, der schon angenommen wurde', (t) => {
-    const db = frisch(t);
-    auftragAblegen(db, { id: 'haengt', an: 'Marga', vor: 96 });
+  /** Quittiert mit 202, vor so vielen Stunden. */
+  function annehmen(db, id, vor) {
     schreibe(db, {
-      auftrag_id: 'haengt', art: 'quittung', host: 'TESTRECHNER',
+      auftrag_id: id, art: 'quittung', host: 'TESTRECHNER',
+      ts: new Date(Date.now() - vor * 3600_000).toISOString(),
       von: 'Marga', an: 'Chatterdome', zustand: 'working', status: 202,
     });
+  }
 
-    // 'working' zaehlt zu den offenen Zustaenden - eine Instanz, die einen
-    // Auftrag annimmt und dann verschwindet, darf ihn nicht ewig blockieren.
+  test('laesst einen angenommenen Auftrag in Ruhe, an dem gearbeitet wird', (t) => {
+    const db = frisch(t);
+    auftragAblegen(db, { id: 'laeuft', an: 'Marga', vor: 96 });
+    annehmen(db, 'laeuft', 90);
+
+    assert.deepEqual(verfallen(db, 24), []);
+    assert.equal(auftrag(db, 'laeuft').zustand, 'working');
+  });
+
+  test('greift bei einem angenommenen Auftrag erst nach der langen Frist', (t) => {
+    const db = frisch(t);
+    auftragAblegen(db, { id: 'haengt', an: 'Marga', vor: 24 * 9 });
+    annehmen(db, 'haengt', 24 * 8);
+
+    // Eine Instanz, die einen Auftrag annimmt und dann verschwindet, darf ihn
+    // nicht ewig blockieren.
     assert.deepEqual(verfallen(db, 24), ['haengt']);
   });
 });

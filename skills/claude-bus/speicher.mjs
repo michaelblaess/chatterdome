@@ -213,46 +213,57 @@ export function zustandAusCode(code) {
  * @returns {number} die vergebene Ereignis-ID.
  */
 export function schreibe(db, e) {
-  const jetzt = new Date().toISOString();
+  return inTransaktion(db, () => trageEin(db, e));
+}
+
+/** Fuehrt eine Funktion in einer Schreibtransaktion aus. */
+function inTransaktion(db, aktion) {
   db.exec('BEGIN IMMEDIATE');
   try {
-    const einfuegen = db.prepare(`
-      INSERT INTO ereignis (auftrag_id, ts, art, host, von_host, von, von_session, an, an_session, bindung, zustand, topic, text, status, notiz, cwd, nutzlast)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `);
-    const r = einfuegen.run(
-      e.auftrag_id, e.ts || jetzt, e.art, e.host, e.von_host ?? null,
-      e.von ?? null, e.von_session ?? null, e.an ?? null,
-      e.an_session ?? null, e.bindung ?? null, e.zustand ?? null,
-      e.topic ?? null, e.text ?? null, e.status ?? null, e.notiz ?? null,
-      e.cwd ?? null, e.nutzlast ? JSON.stringify(e.nutzlast) : null,
-    );
-    const id = Number(r.lastInsertRowid);
-
-    if (e.art === 'auftrag') {
-      db.prepare(`
-        INSERT INTO auftrag (auftrag_id, zustand, host, von_host, von, von_session, an, an_session, bindung, topic, text, quittung_erwartet, erstellt, geaendert, letztes_ereignis)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(auftrag_id) DO UPDATE SET zustand = excluded.zustand, geaendert = excluded.geaendert, letztes_ereignis = excluded.letztes_ereignis
-      `).run(
-        e.auftrag_id, e.zustand || 'submitted', e.host, e.von_host ?? null,
-        e.von ?? null, e.von_session ?? null, e.an ?? null,
-        e.an_session ?? null, e.bindung ?? null,
-        e.topic ?? null, e.text ?? null, e.quittung_erwartet ? 1 : 0,
-        e.ts || jetzt, e.ts || jetzt, id,
-      );
-    } else if (e.zustand) {
-      db.prepare(`
-        UPDATE auftrag SET zustand = ?, geaendert = ?, letztes_ereignis = ? WHERE auftrag_id = ?
-      `).run(e.zustand, e.ts || jetzt, id, e.auftrag_id);
-    }
-
+    const ergebnis = aktion();
     db.exec('COMMIT');
-    return id;
+    return ergebnis;
   } catch (fehler) {
     db.exec('ROLLBACK');
     throw fehler;
   }
+}
+
+/** Der Inhalt von schreibe() ohne eigene Transaktion, siehe dort. */
+function trageEin(db, e) {
+  const jetzt = new Date().toISOString();
+  const einfuegen = db.prepare(`
+    INSERT INTO ereignis (auftrag_id, ts, art, host, von_host, von, von_session, an, an_session, bindung, zustand, topic, text, status, notiz, cwd, nutzlast)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+  const r = einfuegen.run(
+    e.auftrag_id, e.ts || jetzt, e.art, e.host, e.von_host ?? null,
+    e.von ?? null, e.von_session ?? null, e.an ?? null,
+    e.an_session ?? null, e.bindung ?? null, e.zustand ?? null,
+    e.topic ?? null, e.text ?? null, e.status ?? null, e.notiz ?? null,
+    e.cwd ?? null, e.nutzlast ? JSON.stringify(e.nutzlast) : null,
+  );
+  const id = Number(r.lastInsertRowid);
+
+  if (e.art === 'auftrag') {
+    db.prepare(`
+      INSERT INTO auftrag (auftrag_id, zustand, host, von_host, von, von_session, an, an_session, bindung, topic, text, quittung_erwartet, erstellt, geaendert, letztes_ereignis)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(auftrag_id) DO UPDATE SET zustand = excluded.zustand, geaendert = excluded.geaendert, letztes_ereignis = excluded.letztes_ereignis
+    `).run(
+      e.auftrag_id, e.zustand || 'submitted', e.host, e.von_host ?? null,
+      e.von ?? null, e.von_session ?? null, e.an ?? null,
+      e.an_session ?? null, e.bindung ?? null,
+      e.topic ?? null, e.text ?? null, e.quittung_erwartet ? 1 : 0,
+      e.ts || jetzt, e.ts || jetzt, id,
+    );
+  } else if (e.zustand) {
+    db.prepare(`
+      UPDATE auftrag SET zustand = ?, geaendert = ?, letztes_ereignis = ? WHERE auftrag_id = ?
+    `).run(e.zustand, e.ts || jetzt, id, e.auftrag_id);
+  }
+
+  return id;
 }
 
 /** Alle Ereignisse ab einer Ereignis-ID, aufsteigend. Das ist der Pull. */
@@ -268,7 +279,7 @@ export function cursorLesen(db, sitzung) {
 export function cursorSetzen(db, sitzung, bis) {
   db.prepare(`
     INSERT INTO cursor (sitzung, gelesen_bis) VALUES (?, ?)
-    ON CONFLICT(sitzung) DO UPDATE SET gelesen_bis = excluded.gelesen_bis
+    ON CONFLICT(sitzung) DO UPDATE SET gelesen_bis = MAX(gelesen_bis, excluded.gelesen_bis)
   `).run(sitzung, bis);
 }
 
@@ -293,16 +304,21 @@ export function auftrag(db, id) {
 }
 
 /**
- * Offene Auftraege, die vor einem Zeitpunkt erstellt wurden.
+ * Offene Auftraege, an denen sich seit einem Zeitpunkt nichts getan hat.
+ *
+ * Gemessen an "geaendert", nicht an "erstellt": wer einen Auftrag mit 202
+ * annimmt oder mit 503 zuruecklegt, hat sich geruehrt. Bis zum 30.12.2026
+ * zaehlte das Erstelldatum, und ein laufender Auftrag verfiel mitten in der
+ * Arbeit.
  *
  * Bewusst ein Lesevorgang: der Verfall laeuft bei jedem Oeffnen der Datenbank
  * an, und ein UPDATE ohne Treffer wuerde trotzdem jedes Mal die Schreibsperre
  * ziehen. Erst wenn hier etwas zurueckkommt, wird geschrieben.
  */
-export function offeneAelterAls(db, isoZeit) {
+export function offeneAelterAls(db, isoZeit, zustaende = OFFEN) {
   return db.prepare(
-    `SELECT * FROM auftrag WHERE zustand IN (${OFFEN.map(() => '?').join(',')}) AND erstellt < ? ORDER BY erstellt`,
-  ).all(...OFFEN, isoZeit);
+    `SELECT * FROM auftrag WHERE zustand IN (${zustaende.map(() => '?').join(',')}) AND geaendert < ? ORDER BY erstellt`,
+  ).all(...zustaende, isoZeit);
 }
 
 /**
@@ -384,20 +400,55 @@ export function zahlen(db) {
 /**
  * Uebernimmt die vorhandenen JSONL-Dateien in die Datenbank.
  *
- * Idempotent ueber die Ereignis-IDs der Altdaten: eine Nachricht, die schon
- * als Auftrag steht, wird uebersprungen. Deshalb darf der Import mehrfach
- * laufen, ohne zu verdoppeln - das ist wichtig, weil er in der Uebergangsphase
- * bei jedem Start aufgerufen wird.
+ * GENAU EINMAL je Datenbank, vermerkt in PRAGMA user_version. Seit der
+ * Umstellung schreibt jeder Absender zuerst in die Datenbank, die Dateien
+ * enthalten also nichts, was dort fehlt. Der Import lief trotzdem bei jedem
+ * Start und verglich dabei ausserhalb einer Transaktion: ein gleichzeitig
+ * abgelegter Auftrag galt als fehlend und wurde ein zweites Mal angelegt, ohne
+ * Bindung und wieder auf 'submitted' (Review vom 30.12.2026).
+ *
+ * Alles in EINER Transaktion: scheitert der Import, bleibt der Vermerk aus und
+ * der naechste Start versucht es erneut - Altdaten gehen dabei nicht verloren.
+ * Eine aeltere Fassung kennt den Vermerk nicht und liest die Datei wie bisher.
  *
  * @returns {{auftraege: number, quittungen: number}}
  */
 export function importiereJsonl(db, verzeichnis) {
+  if (importErledigt(db)) return { auftraege: 0, quittungen: 0 };
+  return inTransaktion(db, () => {
+    // Noch einmal unter der Sperre: ein anderer Prozess kann schneller gewesen sein.
+    if (importErledigt(db)) return { auftraege: 0, quittungen: 0 };
+    const ergebnis = importiereAltbestand(db, verzeichnis);
+    db.exec(`PRAGMA user_version = ${IMPORT_ERLEDIGT}`);
+    return ergebnis;
+  });
+}
+
+const IMPORT_ERLEDIGT = 1;
+
+const importErledigt = (db) => Number(db.prepare('PRAGMA user_version').get().user_version) >= IMPORT_ERLEDIGT;
+
+/** Traegt nach, was in den JSONL-Dateien steht und in der Datenbank fehlt. */
+function importiereAltbestand(db, verzeichnis) {
   const lies = (name) => {
     const p = join(verzeichnis, name);
     if (!existsSync(p)) return [];
     return readFileSync(p, 'utf8').split('\n').filter((z) => z.trim())
       .map((z) => { try { return JSON.parse(z); } catch { return null; } })
       .filter(Boolean);
+  };
+
+  // Eine Zeile mit unbrauchbaren Werten gelingt auch beim naechsten Mal nicht.
+  // Sie darf den uebrigen Bestand nicht aufhalten. Fehler der Datenbank gehen
+  // dagegen hinaus und verwerfen den ganzen Import.
+  const uebernimm = (ereignis) => {
+    try {
+      trageEin(db, ereignis);
+      return 1;
+    } catch (fehler) {
+      if ('ERR_INVALID_ARG_TYPE' !== fehler.code) throw fehler;
+      return 0;
+    }
   };
 
   const vorhanden = new Set(db.prepare('SELECT auftrag_id FROM auftrag').all().map((r) => r.auftrag_id));
@@ -410,25 +461,24 @@ export function importiereJsonl(db, verzeichnis) {
   let auftraegeNeu = 0;
   for (const m of lies('messages.jsonl')) {
     if (!m.id || vorhanden.has(m.id)) continue;
-    schreibe(db, {
-      auftrag_id: m.id, ts: m.ts, art: 'auftrag', host: m.host || '',
+    auftraegeNeu += uebernimm({
+      auftrag_id: m.id, ts: m.ts, art: 'auftrag', host: m.host || '', von_host: m.vonHost,
       von: m.from, von_session: m.fromSession, an: m.to,
+      an_session: m.toSession, bindung: m.bindung,
       zustand: 'submitted', topic: m.topic, text: m.text,
       quittung_erwartet: m.quittung, cwd: m.cwd,
     });
-    auftraegeNeu += 1;
   }
 
   let quittungenNeu = 0;
   for (const q of lies('receipts.jsonl')) {
     if (!q.id || quittiert.has(q.id)) continue;
-    schreibe(db, {
+    quittungenNeu += uebernimm({
       auftrag_id: q.msgId, ts: q.ts, art: 'quittung', host: q.host || '',
       von: q.from, von_session: q.fromSession, an: q.an,
       zustand: zustandAusCode(q.status), status: q.status, notiz: q.notiz,
       nutzlast: { id: q.id, bedeutung: q.bedeutung },
     });
-    quittungenNeu += 1;
   }
 
   return { auftraege: auftraegeNeu, quittungen: quittungenNeu };

@@ -16,7 +16,7 @@
 // siehe waehleNamen().
 
 import { ladePool, alleNamen } from './pool.mjs';
-import { ladeInstanzen } from './instanzen.mjs';
+import { ermittleInstanzen } from './instanzen.mjs';
 
 /** Erlaubte Form eines Namens. Er landet spaeter in JSON und in einer Kommandozeile. */
 const NAME_ERLAUBT = /^[A-Za-z0-9-]+$/;
@@ -39,14 +39,19 @@ const NAME_ERLAUBT = /^[A-Za-z0-9-]+$/;
  * @param laufende
  * Die laufenden Instanzen. Nur zum Testen von aussen zu setzen - im Betrieb
  * fragt die Funktion selbst nach.
+ * @param geschont
+ * Session-IDs, die auch ohne Eintrag in der Instanzliste bleiben, siehe
+ * frischeSitzungen in pool.mjs.
  * @returns
  * Paare aus Session-ID und Name, deren Pacht damit endet. Ihre offenen
  * Auftraege muessen mitgehen, sonst erbt sie der naechste Traeger des Namens.
  */
-export function raeumeAuf(tabelle, eigeneSession, laufende = null) {
+export function raeumeAuf(tabelle, eigeneSession, laufende = null, geschont = new Set()) {
   const freigegeben = [];
   if (null === laufende) {
-    laufende = ladeInstanzen({ timeout: 5000 });
+    const stand = ermittleInstanzen({ timeout: 5000 });
+    // Unvollstaendig heisst: eine laufende Sitzung koennte fehlen.
+    laufende = stand.sicher ? stand.liste : [];
   }
   if (0 === laufende.length) {
     return freigegeben;
@@ -54,7 +59,7 @@ export function raeumeAuf(tabelle, eigeneSession, laufende = null) {
 
   const aktiv = new Set(laufende.map((i) => i.sessionId));
   for (const sid of Object.keys(tabelle)) {
-    if (sid !== eigeneSession && !aktiv.has(sid)) {
+    if (sid !== eigeneSession && !aktiv.has(sid) && !geschont.has(sid)) {
       freigegeben.push([sid, tabelle[sid]]);
       delete tabelle[sid];
     }
@@ -118,6 +123,8 @@ export function waehleNamen(tabelle, rohBelegt) {
  * uebernommen, wenn er gueltig geformt und noch frei ist.
  * @param laufende
  * Die laufenden Instanzen. Nur zum Testen von aussen zu setzen.
+ * @param geschont
+ * Siehe raeumeAuf.
  * @param vorgaenger
  * Session-ID, die zuvor im selben Fenster lief (siehe fenster.mjs). Nach
  * /clear bleibt der Prozess, die Session-ID wechselt - der Name geht dann mit,
@@ -127,7 +134,7 @@ export function waehleNamen(tabelle, rohBelegt) {
  * endet, und die Sitzung, deren Pacht auf die eigene UEBERGEHT (sonst null).
  */
 export function vergibNamen({
-  tabelle, eigeneSession = null, vorgabe = null, laufende = null, vorgaenger = null,
+  tabelle, eigeneSession = null, vorgabe = null, laufende = null, vorgaenger = null, geschont = new Set(),
 }) {
   // Vor allem anderen: der Vorgaenger darf weder als Karteileiche freigegeben
   // werden (dann naehme pachtEndet seine offenen Auftraege zurueck) noch den
@@ -135,12 +142,12 @@ export function vergibNamen({
   if (vorgaenger && vorgaenger !== eigeneSession && tabelle[vorgaenger]) {
     const name = tabelle[vorgaenger];
     delete tabelle[vorgaenger];
-    const freigegeben = raeumeAuf(tabelle, eigeneSession, laufende);
+    const freigegeben = raeumeAuf(tabelle, eigeneSession, laufende, geschont);
     return { name, freigegeben, uebernommenVon: vorgaenger };
   }
 
   const rohBelegt = new Set(Object.values(tabelle));
-  const freigegeben = raeumeAuf(tabelle, eigeneSession, laufende);
+  const freigegeben = raeumeAuf(tabelle, eigeneSession, laufende, geschont);
   const belegt = new Set(Object.values(tabelle));
 
   // Die Vorgabe wird gegen die AUFGERAEUMTE Sicht geprueft. Sonst verwirft der

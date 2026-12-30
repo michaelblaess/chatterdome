@@ -18,10 +18,10 @@ test('ein Rechnername ist nie eine ssh-Option', () => {
   assert.throws(() => holeVonFerne(OPTION), /Ungueltiger Rechnername/);
 });
 
-test('eine Sitzungskennung ist nie ein Befehl', () => {
+test('eine Sitzungskennung ist nie ein Befehl', async () => {
   assert.ok(gueltigeSitzung('0f3c1c5e-8f0e-4b55-9d59-0f6d3a0e7c11'));
   for (const schlecht of ['a;b', 'a b', '$(x)', '-p', '../x']) {
-    assert.match(neustartHier(schlecht), /Ungueltige Sitzungskennung/);
+    assert.match(await neustartHier(schlecht), /Ungueltige Sitzungskennung/);
     assert.match(neustartVonFerne('senza', schlecht), /Ungueltige Sitzungskennung/);
   }
 });

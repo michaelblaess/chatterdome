@@ -63,7 +63,12 @@ describe('Sendeweg', () => {
     try {
       return execFileSync(process.execPath, [BUS, ...args], {
         encoding: 'utf8',
-        env: { ...process.env, CLAUDE_BUS_DIR: dir },
+        // HOME im Wegwerfordner, und der eigene Rechner heisst SENZA: mit dem
+        // echten Namen ging "send Petra@SENZA" auf jedem anderen Rechner des
+        // Tailnets wirklich per ssh hinaus.
+        env: {
+          ...process.env, CLAUDE_BUS_DIR: dir, HOME: dir, USERPROFILE: dir, COMPUTERNAME: 'SENZA',
+        },
         stdio: ['pipe', 'pipe', 'pipe'],
       });
     } catch (e) {
@@ -85,6 +90,7 @@ describe('Sendeweg', () => {
     // am Widerspruch - genau das ist hier die Aussage.
     const aus = bus(['send', 'Petra@SENZA', 'text', '--host', 'senza']);
     assert.doesNotMatch(aus, /Widerspruch/);
+    assert.match(aus, /trägt gerade niemand/);
   });
 
   test('die Hilfe nennt die qualifizierte Form', () => {

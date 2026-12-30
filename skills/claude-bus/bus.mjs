@@ -12,16 +12,17 @@
 //   ~/.claude/bus/<RECHNER>/
 //     messages.jsonl      Nachrichten, append-only
 //     receipts.jsonl      Quittungen, append-only
-//     cursor-<sid>.txt    Lesezeiger je Sitzung
+//     cursor-<sid>.txt    Zeitmarke fuer den Vorfilter des Stop-Hooks, der
+//                         Lesezeiger selbst steht in der Datenbank
 //     zustellungen.jsonl  Protokoll fuer die Kostenmessung
 //
 // Der Pfad wird vor jedem Zugriff geprueft und der Zugriff verweigert, wenn er
 // in Git, einem Cloud-Ordner oder hinter einem Symlink liegt. Fail-closed:
 // lieber kein Bus als ein Bus, der Sitzungsinhalte auf andere Rechner traegt.
 
-import { readFileSync, writeFileSync, appendFileSync, existsSync, mkdirSync, statSync, lstatSync, realpathSync } from 'node:fs';
+import { readFileSync, writeFileSync, appendFileSync, existsSync, mkdirSync, statSync, lstatSync, realpathSync, renameSync, utimesSync } from 'node:fs';
 import {
-  oeffne, schreibe, ereignisseAb, cursorLesen, cursorSetzen, letzteId,
+  oeffne, schreibe, ereignisseAb, cursorLesen, cursorSetzen,
   auftraege, auftrag, auftraegeVonAn, quittungenZu, zahlen, zustandAusCode,
   importiereJsonl, OFFEN,
 } from './speicher.mjs';
@@ -29,7 +30,8 @@ import { GRENZEN, lageAus, pruefeEingang, pruefeGroesse } from './bremse.mjs';
 import { GRENZMARKE, zustelltext } from './zustelltext.mjs';
 import { verfallen, fehlgeleitete, VERFALLEN, EMPFAENGER_WEG } from './pacht.mjs';
 import { einstellung, alleEinstellungen, setzeEinstellung, einstellungsDatei } from './einstellungen.mjs';
-import { sofortZustellen, sockelFaehig } from './socket.mjs';
+import { SCHONFRIST_MS, ladeSockets, sofortZustellen } from './socket.mjs';
+import { leseJson } from './ablage.mjs';
 import { homedir, hostname } from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { join, dirname } from 'node:path';
@@ -149,9 +151,7 @@ let dbHandle = null;
  * Oeffnet die Datenbank beim ersten Zugriff und holt dabei einmalig die alten
  * JSONL-Dateien herein.
  *
- * Der Import ist idempotent (er ueberspringt, was schon drinsteht) und damit
- * bei jedem Start wiederholbar - noetig, solange in der Uebergangsphase noch
- * in beide Speicher geschrieben wird.
+ * Der Import laeuft genau einmal je Datenbank, siehe importiereJsonl.
  */
 function db() {
   if (dbHandle) return dbHandle;
@@ -217,12 +217,7 @@ function selbstId() {
  * hier und ein drittes Mal im Operator.
  */
 export function namenstabelle() {
-  try {
-    const t = JSON.parse(readFileSync(join(hostDir(), 'namen.json'), 'utf8'));
-    return t && typeof t === 'object' ? t : {};
-  } catch {
-    return {};
-  }
+  return leseJson(join(hostDir(), 'namen.json'));
 }
 
 /** Instanzname aus der Operator-Namenstabelle, sonst Kurzform der Session-ID. */
@@ -277,11 +272,15 @@ export function offeneNachrichten(sessionId = selbstId(), name = null) {
   const d = db();
   const ab = cursorLesen(d, sid);
   const wer = name || selbstName(sid);
-  const neu = ereignisseAb(d, ab)
+  const alle = ereignisseAb(d, ab);
+  const neu = alle
     .filter((z) => z.art === 'auftrag')
     .map(alsNachricht)
     .filter((m) => fuerMich(m, sid, wer));
-  return { ab, gesamt: letzteId(d), neu };
+  // Bis hierher wurde gelesen, nicht "bis hierher gibt es etwas": letzteId() ist
+  // eine zweite Abfrage, und ein Auftrag, der dazwischen eintrifft, laege unter
+  // dem Lesezeiger, ohne je gezeigt worden zu sein.
+  return { ab, gesamt: alle.length ? alle[alle.length - 1].id : ab, neu };
 }
 
 /**
@@ -301,9 +300,86 @@ export function offeneAuftraege(sessionId = selbstId(), name = null) {
     .filter((m) => fuerMich(m, sessionId, wer));
 }
 
-function cursorMerken(auf) {
+function cursorMerken(auf, stand) {
   const sid = selbstId();
-  if (sid) cursorSetzen(db(), sid, auf);
+  if (!sid) return;
+  cursorSetzen(db(), sid, auf);
+  vorfilterMerken(stand);
+}
+
+/** Zeitstempel von messages.jsonl. VOR dem Lesen der Datenbank zu nehmen. */
+function nachrichtenStand() {
+  try { return statSync(pfadMessages()).mtimeMs; } catch { return 0; }
+}
+
+/**
+ * Sagt dem Vorfilter des Stop-Hooks: bis zu diesem Stand ist alles gesehen.
+ *
+ * bus-deliver.sh startet node nur, wenn messages.jsonl juenger ist als
+ * cursor-<sid>.txt. Die Datei fasste seit der Umstellung auf die Datenbank
+ * niemand mehr an, der Vorfilter griff also nie (459 statt 116 ms je Stop).
+ *
+ * DAS RENNEN: die Datei darf nie juenger sein als eine nicht gesehene
+ * Nachricht. Sie bekommt deshalb nicht die aktuelle Zeit, sondern den Stand von
+ * messages.jsonl von VOR dem Lesen - jeder Absender schreibt erst die Datenbank
+ * und dann diese Datei, was danach kommt, ist also juenger. Die Millisekunde
+ * gleicht die Rundung von utimes aus. Hat sich in der letzten Sekunde etwas
+ * getan, bleibt die Marke aus, sonst koennte eine zweite Nachricht denselben
+ * Zeitstempel tragen.
+ */
+function vorfilterMerken(stand) {
+  const sid = selbstId();
+  if (!sid || !stand || Date.now() - stand < 1000) return;
+  try {
+    const datei = pfadCursor(sid);
+    const marke = (Math.ceil(stand) + 1) / 1000;
+    if (!existsSync(datei)) {
+      // Erst zurueckdatiert unter anderem Namen, dann umbenannt: frisch
+      // angelegt waere sie fuer einen Moment juenger als alles.
+      const temp = `${datei}.${process.pid}.tmp`;
+      writeFileSync(temp, '', 'utf8');
+      utimesSync(temp, marke, marke);
+      renameSync(temp, datei);
+      return;
+    }
+    utimesSync(datei, marke, marke);
+  } catch { /* Ohne Marke laeuft der Hook nur langsamer */ }
+}
+
+/**
+ * Die laufenden Sitzungen dieses Rechners.
+ *
+ * Dynamisch geladen: der Bus laeuft auch ohne den Operator-Skill.
+ *
+ * @returns {Promise<{liste: object[], sicher: boolean, istFremd: Function}>}
+ * sicher ist false, wenn sich nicht feststellen laesst, wer laeuft.
+ */
+async function laufendeSitzungen() {
+  try {
+    const { ermittleInstanzen } = await import(new URL('../operator/instanzen.mjs', import.meta.url).href);
+    const { istFremd } = await import(new URL('../operator/prozess.mjs', import.meta.url).href);
+    return { ...ermittleInstanzen({ timeout: 8000, jeProzess: true }), istFremd };
+  } catch {
+    return { liste: [], sicher: false, istFremd: () => false };
+  }
+}
+
+/**
+ * Laeuft diese Sitzung nachweislich nicht mehr?
+ *
+ * Ein Name bleibt in der Tabelle stehen, bis jemand aufraeumt. Ein Auftrag an
+ * eine beendete Sitzung meldete deshalb Erfolg und kam nie an. Im Zweifel ist
+ * die Antwort false - abgesagt wird nur, was feststeht.
+ */
+async function istBeendet(sessionId) {
+  const { liste, sicher, istFremd } = await laufendeSitzungen();
+  if (!sicher) return false;
+  const prozesse = liste.filter((i) => i.sessionId === sessionId);
+  if (prozesse.length) return prozesse.every((i) => istFremd(i, { gruendlich: true }));
+  // Eine frisch gestartete Sitzung hat schon Namen und Socket, steht aber noch
+  // nicht in der Liste, siehe raeumeSockets.
+  const seit = Number(ladeSockets(hostDir())[sessionId]?.seit) || 0;
+  return Date.now() - seit >= SCHONFRIST_MS;
 }
 
 function zeit(iso) {
@@ -363,12 +439,27 @@ export function zustellenAn(host, ereignis) {
       );
       return '';
     } catch (e) {
+      const absage = fachlicheAbsage(e.stdout);
+      if (absage) return absage;
       letzterFehler = String(e.stderr || e.message || '').split('\n')[0].trim();
       // Ist der Rechner gar nicht da, bringt der zweite Anlauf nichts.
       if (/connect|timed out|refused|resolve|Host key/i.test(letzterFehler)) break;
     }
   }
   return letzterFehler || 'nicht erreichbar';
+}
+
+/**
+ * Hat der andere Bus geantwortet und abgelehnt? Dann aendert ein zweiter Anlauf
+ * nichts, und sein Fehler wuerde nur den wahren Grund verdecken.
+ */
+function fachlicheAbsage(ausgabe) {
+  try {
+    const antwort = JSON.parse(String(ausgabe || '').trim().split('\n').pop());
+    return antwort?.ok === false ? String(antwort.fehler || 'abgelehnt') : '';
+  } catch {
+    return '';
+  }
 }
 
 /**
@@ -499,9 +590,13 @@ export function findeRechner(name) {
  * Nimmt ein von einem anderen Rechner zugestelltes Ereignis entgegen.
  *
  * Gegenstueck zu zustellenAn(). Liest genau ein JSON-Ereignis von stdin und
- * legt es unveraendert ab - Absender, Zeitstempel und Auftrags-ID bleiben also
- * die des Ursprungsrechners, sonst liessen sich die beiden Kopien nicht mehr
- * als derselbe Auftrag erkennen.
+ * legt es ab. Absender, Zeitstempel, Auftrags-ID und von_host bleiben die des
+ * Ursprungsrechners, sonst liessen sich die beiden Kopien nicht mehr als
+ * derselbe Auftrag erkennen und die Quittung faende nicht zurueck.
+ *
+ * Nur das ZIEL eines Auftrags heisst hier immer so, wie dieser Rechner sich
+ * selbst nennt. Der Absender kennt ihn unter seinem ssh-Namen, und weicht der
+ * ab, nahm der Bus den Auftrag mit "ok" an und zeigte ihn niemandem.
  */
 async function cmdUebernehmen() {
   sicherstellen();
@@ -527,6 +622,8 @@ async function cmdUebernehmen() {
     process.exit(1);
   }
 
+  if (ereignis.art === 'auftrag') ereignis.host = rechner();
+
   // Doppelt zugestellt wird nichts abgelegt. Ohne die Pruefung erzeugte jede
   // Wiederholung ein zweites Ereignis zur selben Auftrags-ID.
   const d = db();
@@ -545,6 +642,12 @@ async function cmdUebernehmen() {
   if (ereignis.art === 'auftrag' && !ereignis.an_session && ereignis.bindung === 'offen' && ereignis.an) {
     const sitzung = nameZuSession(ereignis.an);
     if (sitzung) {
+      if (await istBeendet(sitzung)) {
+        const fehler = `'${ereignis.an}' läuft auf ${rechner()} nicht mehr.`;
+        console.log(JSON.stringify({ ok: false, auftrag_id: ereignis.auftrag_id, fehler }));
+        console.error(fehler);
+        process.exit(1);
+      }
       ereignis.an_session = sitzung;
       ereignis.bindung = 'session';
     }
@@ -561,7 +664,7 @@ async function cmdUebernehmen() {
     anhaengen(pfadMessages(), {
       id: ereignis.auftrag_id, ts: ereignis.ts, host: ereignis.host,
       vonHost: ereignis.von_host, from: ereignis.von, fromSession: ereignis.von_session,
-      cwd: ereignis.cwd, to: ereignis.an, topic: ereignis.topic, text: ereignis.text,
+      cwd: ereignis.cwd, to: ereignis.an, toSession: ereignis.an_session, bindung: ereignis.bindung, topic: ereignis.topic, text: ereignis.text,
       quittung: Boolean(ereignis.quittung_erwartet),
     });
   }
@@ -678,6 +781,11 @@ async function cmdSend(argv) {
       console.error(`${GRAU}An den Namen adressieren, wer immer ihn traegt: --rolle${R}`);
       process.exit(1);
     }
+    if (await istBeendet(zielSession)) {
+      console.error(`${ROT}Nicht gesendet: '${to}' läuft nicht mehr (Sitzung ${zielSession.slice(0, 8)}).${R}`);
+      console.error(`${GRAU}An den Namen adressieren, wer immer ihn später trägt: --rolle${R}`);
+      process.exit(1);
+    }
   }
   // Drei Werte, weil zwei zu wenig sind: 'rolle' heisst "an den Namen, mit
   // Absicht", 'offen' heisst "an eine Person, hier aber nicht aufloesbar".
@@ -685,30 +793,24 @@ async function cmdSend(argv) {
   // beide Faelle derselbe Wert, wuerde er auch Rollenauftraege festnageln.
   const bindung = zielSession ? 'session' : (rundruf || alsRolle) ? 'rolle' : 'offen';
 
-  const topicIdx = argv.indexOf('--topic');
-  const nachricht = {
-    id: randomBytes(5).toString('hex'),
-    ts: new Date().toISOString(),
-    host: zielHost,
-    vonHost: rechner(),
-    from: vonName,
-    fromSession: selbstId(),
-    cwd: process.cwd(),
-    to,
-    toSession: zielSession,
-    bindung,
-    topic: topicIdx >= 0 ? argv[topicIdx + 1] : 'allgemein',
-    text,
+  const gemeinsam = {
+    host: zielHost, von: vonName, topic: wert('--topic') || 'allgemein', text,
     quittung: argv.includes('--expect-receipt') || argv.includes('--erwartet-quittung'),
   };
-  const ereignis = {
-    auftrag_id: nachricht.id, ts: nachricht.ts, art: 'auftrag',
-    host: zielHost, von_host: nachricht.vonHost,
-    von: nachricht.from, von_session: nachricht.fromSession, an: to,
-    an_session: zielSession, bindung,
-    zustand: 'submitted', topic: nachricht.topic, text,
-    quittung_erwartet: nachricht.quittung, cwd: nachricht.cwd,
-  };
+
+  // Der Rundruf wird zu EINEM AUFTRAG JE LAUFENDER SITZUNG. Als eine einzige
+  // Zeile an "alle" hatte er nur einen Zustand, und die erste Quittung nahm ihn
+  // allen anderen weg, bevor sie ihn gesehen hatten. Laesst sich nicht
+  // feststellen, wer laeuft, bleibt es bei der einen Zeile.
+  if (rundruf && !alsRolle) {
+    const { liste, sicher } = await laufendeSitzungen();
+    if (sicher) {
+      await sendeAnAlle(liste, gemeinsam);
+      return;
+    }
+  }
+
+  const { nachricht, ereignis } = baueAuftrag({ ...gemeinsam, an: to, anSession: zielSession, bindung });
 
   // Die Bremse steht VOR dem Ablegen, und zwar hier beim Absender: eine
   // Schleife entsteht durch Senden, nicht durch Empfangen. Der Absender legt
@@ -726,10 +828,7 @@ async function cmdSend(argv) {
   // Immer auch lokal ablegen, selbst wenn der Empfaenger woanders sitzt: nur
   // so sieht der Absender seinen eigenen Verlauf und spaeter die Quittung.
   // Zugestellt wird die Kopie hier NICHT - dafuer sorgt host = Zielrechner.
-  schreibe(db(), ereignis);
-  // Uebergangsphase: JSONL laeuft parallel weiter, bis die Umstellung auf
-  // allen Rechnern steht. Erst danach faellt diese Zeile weg.
-  anhaengen(pfadMessages(), nachricht);
+  legeAb(nachricht, ereignis);
 
   if (zielHost !== rechner()) {
     const fehler = zustellenAn(zielHost, ereignis);
@@ -755,6 +854,72 @@ async function cmdSend(argv) {
       ? `${GRAU}An den Namen adressiert, nicht an eine Sitzung${frist ? `. Verfällt nach ${frist} h` : ''}.${R}`
       : `${GRAU}Bindung holt ${zielHost} beim Eintreffen nach${frist ? `, sonst Verfall nach ${frist} h` : ''}.${R}`);
   if (nachricht.quittung) console.log(`${GRAU}Quittung erwartet - Stand mit: bus.mjs open${R}`);
+}
+
+/** Baut einen neuen Auftrag dieser Sitzung in beiden Schreibweisen. */
+function baueAuftrag({ host, von, an, anSession, bindung, topic, text, quittung }) {
+  const nachricht = {
+    id: randomBytes(5).toString('hex'),
+    ts: new Date().toISOString(),
+    host,
+    vonHost: rechner(),
+    from: von,
+    fromSession: selbstId(),
+    cwd: process.cwd(),
+    to: an,
+    toSession: anSession,
+    bindung,
+    topic,
+    text,
+    quittung,
+  };
+  const ereignis = {
+    auftrag_id: nachricht.id, ts: nachricht.ts, art: 'auftrag',
+    host, von_host: nachricht.vonHost,
+    von, von_session: nachricht.fromSession, an,
+    an_session: anSession, bindung,
+    zustand: 'submitted', topic, text,
+    quittung_erwartet: quittung, cwd: nachricht.cwd,
+  };
+  return { nachricht, ereignis };
+}
+
+/**
+ * Legt einen Auftrag auf diesem Rechner ab.
+ *
+ * Die Reihenfolge ist Pflicht: erst die Datenbank, dann messages.jsonl. Der
+ * Vorfilter des Stop-Hooks haengt an der Dateizeit, siehe vorfilterMerken.
+ */
+function legeAb(nachricht, ereignis) {
+  schreibe(db(), ereignis);
+  anhaengen(pfadMessages(), nachricht);
+}
+
+/** Schickt den Rundruf an jede laufende Sitzung dieses Rechners ausser der eigenen. */
+async function sendeAnAlle(liste, gemeinsam) {
+  const namen = namenstabelle();
+  const ziele = [...new Set(liste.map((i) => i.sessionId))].filter((sid) => sid !== selbstId());
+  if (!ziele.length) {
+    console.error(`${GELB}Nicht gesendet: auf ${rechner()} läuft keine andere Instanz.${R}`);
+    process.exitCode = 1;
+    return;
+  }
+  let gesendet = 0;
+  for (const sid of ziele) {
+    const an = namen[sid] || sid.slice(0, 8);
+    const abgewiesen = pruefeSendung(db(), { session: selbstId(), name: gemeinsam.von }, an, gemeinsam.text, true);
+    if (abgewiesen) {
+      console.error(`${ROT}Nicht gesendet an ${an}: ${abgewiesen}${R}`);
+      continue;
+    }
+    const { nachricht, ereignis } = baueAuftrag({ ...gemeinsam, an, anSession: sid, bindung: 'session' });
+    legeAb(nachricht, ereignis);
+    gesendet += 1;
+    console.log(`${GRUEN}Gesendet an ${an}${R}  ${GRAU}(id ${nachricht.id})${R}`);
+    await meldeSofort(sid, ereignis);
+  }
+  if (!gesendet) process.exitCode = 1;
+  else if (gemeinsam.quittung) console.log(`${GRAU}Quittung erwartet - Stand mit: bus.mjs open${R}`);
 }
 
 /**
@@ -820,22 +985,21 @@ async function meldeSofort(zielSession, ereignis) {
     console.error(`${GRAU}Der Auftrag liegt bereit und wird ueber den Stop-Hook abgeholt.${R}`);
     return;
   }
-  // Im Modus 'auto' ist der Stop-Hook der geplante Weg und keine Panne. Auf
-  // Windows ueberhaupt nichts sagen - dort gibt es den Socket nie, und eine
-  // Zeile bei JEDEM Senden waere reines Rauschen.
-  if (sockelFaehig()) console.log(`${GRAU}Zustellung ueber den Stop-Hook (${grund}).${R}`);
+  // Im Modus 'auto' ist der Stop-Hook der geplante Weg und keine Panne.
+  console.log(`${GRAU}Zustellung ueber den Stop-Hook (${grund}).${R}`);
 }
 
 function cmdRead(argv) {
   sicherstellen();
   const alles = argv.includes('--all') || argv.includes('--alle');
+  const stand = nachrichtenStand();
   const { gesamt, neu } = offeneNachrichten();
   const zuZeigen = alles
     ? ereignisseAb(db(), 0).filter((z) => z.art === 'auftrag').map(alsNachricht)
       .filter((m) => fuerMich(m, selbstId(), selbstName()))
     : neu;
 
-  cursorMerken(gesamt);
+  cursorMerken(gesamt, stand);
 
   if (!zuZeigen.length) {
     console.log(`${GRAU}Keine neuen Nachrichten.${R}`);
@@ -1212,10 +1376,17 @@ function cmdConfig(argv) {
   console.log(`${GRAU}Setzen: bus.mjs config <schluessel> <wert>${R}\n`);
 }
 
-/** Wird vom Stop-Hook benutzt: nur die Anzahl offener Nachrichten, sonst nichts. */
-function cmdPending() {
+/**
+ * Wird vom Stop-Hook benutzt: ein Hinweis auf offene Nachrichten, sonst nichts.
+ *
+ * Mit --hook als fertiges Hook-JSON. Die Shell setzte den Text frueher selbst
+ * ein, und ein Anfuehrungszeichen im Thema ergab ungueltiges JSON - der Hinweis
+ * fiel dann ohne jede Meldung aus.
+ */
+function cmdPending(argv = []) {
   const wurzel = busWurzel();
   if (pfadProbleme(wurzel).length) process.exit(0);
+  const stand = nachrichtenStand();
   const { gesamt, neu: ungelesen } = offeneNachrichten();
 
   // NUR melden, was auch noch offen ist. Der Lesezeiger allein genuegt nicht:
@@ -1226,7 +1397,10 @@ function cmdPending() {
   // nach jedem Werkzeugaufruf laeuft, waere das eine Dauerschleife.
   const offeneIds = new Set(offeneAuftraege().map((m) => m.id));
   const neu = ungelesen.filter((m) => offeneIds.has(m.id));
-  if (!neu.length) process.exit(0);
+  if (!neu.length) {
+    vorfilterMerken(stand);
+    process.exit(0);
+  }
 
   // Zustellung protokollieren, damit die Kosten spaeter messbar sind.
   const hinweis = neu.length === 1
@@ -1247,7 +1421,9 @@ function cmdPending() {
     });
   } catch { /* Protokoll ist Komfort */ }
 
-  process.stdout.write(text);
+  process.stdout.write(argv.includes('--hook')
+    ? JSON.stringify({ hookSpecificOutput: { hookEventName: 'Stop', additionalContext: text } })
+    : text);
   process.exit(0);
 }
 
@@ -1266,7 +1442,7 @@ function hilfe() {
     open                          Stand der eigenen Nachrichten
     config [schluessel wert]      Einstellungen zeigen oder setzen
     doctor                        Pfad-Isolation und Datenbank pruefen
-    pending                       nur fuer den Stop-Hook
+    pending [--hook]              nur fuer den Stop-Hook, --hook als Hook-JSON
     receive                       Nutzlast von einem anderen Rechner uebernehmen
 
   Die frueheren deutschen Namen (auftraege, verlauf, offen, uebernehmen) und
@@ -1275,7 +1451,9 @@ function hilfe() {
   An WEN adressiert wird
     send Marga "..."          an die Sitzung, die den Namen GERADE traegt.
                                Ein spaeterer Traeger bekommt den Auftrag nicht.
-                               Traegt den Namen niemand, bricht der Befehl ab.
+                               Traegt den Namen niemand oder ist die Sitzung
+                               beendet, bricht der Befehl ab.
+    send all "..."            je ein Auftrag an jede laufende Sitzung hier.
     send Marga@SENZA "..."    dieselbe Sitzung, aber mit Rechner. Gleichwertig
                                zu --host, nur kuerzer.
     send Marga "..." --rolle  an den Namen, wer immer ihn traegt. Ueberlebt
@@ -1293,10 +1471,10 @@ function hilfe() {
 
   Wie ein Auftrag ankommt - Einstellung "zustellung"
     auto        Vorgabe. Sofort ueber den Inbox-Socket der Zielsitzung, wo es
-                den gibt (macOS und Linux), sonst ueber den Stop-Hook.
+                den gibt, sonst ueber den Stop-Hook.
     socket      nur sofort. Klappt es nicht, gibt es eine Warnung - der Auftrag
                 liegt trotzdem bereit und wird spaeter abgeholt.
-    stop-hook   immer der bisherige Weg. Auf Windows ohnehin der einzige.
+    stop-hook   immer der bisherige Weg.
 
     Setzen mit: config zustellung socket
 
@@ -1360,7 +1538,7 @@ if (direktAufgerufen) {
     case 'open': case 'offen': cmdOffen(); break;
     case 'config': case 'einstellungen': cmdConfig(argv.slice(1)); break;
     case 'doctor': cmdDoctor(); break;
-    case 'pending': cmdPending(); break;
+    case 'pending': cmdPending(argv.slice(1)); break;
     default: hilfe();
   }
 }

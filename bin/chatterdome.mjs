@@ -20,6 +20,7 @@ const STARTE = join(HIER, '..', 'skills', 'operator', 'starte.mjs');
 const SHOT = join(HIER, '..', 'skills', 'operator', 'shot.mjs');
 const UPDATE = join(HIER, '..', 'skills', 'operator', 'update.mjs');
 const NEUSTART = join(HIER, '..', 'skills', 'operator', 'neustart.mjs');
+const MELDUNG = join(HIER, '..', 'skills', 'operator', 'meldung.mjs');
 const BUS = join(HIER, '..', 'skills', 'claude-bus', 'bus.mjs');
 const KOSTEN = join(HIER, '..', 'skills', 'claude-bus', 'kosten.mjs');
 
@@ -36,6 +37,7 @@ const ZIELE = {
   shot: SHOT, bild: SHOT,
   update: UPDATE,
   restart: NEUSTART, neustart: NEUSTART,
+  notify: MELDUNG,
   send: BUS, read: BUS, ack: BUS, doctor: BUS, pending: BUS,
   open: BUS, tasks: BUS, task: BUS, history: BUS, receive: BUS,
   log: BUS, bestand: BUS, config: BUS, einstellungen: BUS,
@@ -54,6 +56,7 @@ function hilfe() {
     chatterdome watch [Sek]          laufend neu zeichnen (mit --json als Strom)
     chatterdome names                vergebene Namen
     chatterdome motif [schluessel]   Namensmotive anzeigen oder umschalten
+    chatterdome reset-names [--force]  Namen beendeter Sitzungen freigeben
 
   Instanzen
     chatterdome start [Name]         neue Instanz mit Namen im Tab-Titel
@@ -72,6 +75,7 @@ function hilfe() {
     chatterdome update [RECHNER] [--method claude|npm|winget|choco|brew]
                                    Claude Code aktualisieren
     chatterdome update --check       nur die installierte Version melden
+    chatterdome notify "Titel" "Text"  Meldung aufs Handy, siehe Skill operator
 
   Auftraege
     chatterdome send <Name|all> "Text" [--topic t] [--expect-receipt]
@@ -108,7 +112,7 @@ if (!befehl) {
   const ziel = ZIELE[befehl];
   // starte.mjs und kosten.mjs kennen den Unterbefehl nicht, sie sind selbst
   // schon das Kommando - deshalb faellt er dort weg.
-  const eigenstaendig = [STARTE, KOSTEN, SHOT, UPDATE, NEUSTART];
+  const eigenstaendig = [STARTE, KOSTEN, SHOT, UPDATE, NEUSTART, MELDUNG];
   const rest = eigenstaendig.includes(ziel) ? argv.slice(1) : argv;
   process.argv = [process.argv[0], ziel, ...rest];
   await import(pathToFileURL(ziel).href);

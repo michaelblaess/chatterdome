@@ -16,9 +16,10 @@
 // dieselbe Begruendung wie bei socket.mjs: Operator, Statuszeile und Hooks
 // lesen namen.json, ein Formatwechsel dort traefe alle.
 
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { leseJson, schreibeAtomar } from '../claude-bus/ablage.mjs';
 
 const DATEINAME = 'fenster.json';
 
@@ -48,12 +49,7 @@ export function prozessStart(pid) {
 
 /** Liest die Fensterliste. Fehlt die Datei oder ist sie kaputt, ist sie leer. */
 export function ladeFenster(verzeichnis) {
-  try {
-    const liste = JSON.parse(readFileSync(join(verzeichnis, DATEINAME), 'utf8'));
-    return liste && 'object' === typeof liste ? liste : {};
-  } catch {
-    return {};
-  }
+  return leseJson(join(verzeichnis, DATEINAME));
 }
 
 /**
@@ -100,5 +96,5 @@ export function merkeFenster(fenster, pid, start, sessionId, lebt) {
 
 /** Schreibt die Fensterliste zurueck. */
 export function speichereFenster(verzeichnis, fenster) {
-  writeFileSync(join(verzeichnis, DATEINAME), JSON.stringify(fenster, null, 1), 'utf8');
+  schreibeAtomar(join(verzeichnis, DATEINAME), JSON.stringify(fenster, null, 1));
 }

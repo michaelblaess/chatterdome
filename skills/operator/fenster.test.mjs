@@ -122,3 +122,26 @@ describe('whoami.mjs ueber /clear hinweg', () => {
     assert.deepEqual(tabelle, { [NEU]: vorher });
   });
 });
+
+describe('whoami.mjs bei fast gleichzeitigen Starts', () => {
+  test('ein noch nicht gelistetes Fenster behaelt seinen Namen', (t) => {
+    const heim = mkdtempSync(join(tmpdir(), 'whoami-test-'));
+    t.after(() => rmSync(heim, { recursive: true, force: true }));
+    const sitzungen = join(heim, '.claude', 'sessions');
+    mkdirSync(sitzungen, { recursive: true });
+    // Nur das zweite Fenster steht schon in der Liste.
+    writeFileSync(join(sitzungen, `${process.pid}.json`), JSON.stringify({ pid: process.pid, sessionId: NEU }), 'utf8');
+    const rufe = (sessionId) => execFileSync(process.execPath, [join(HIER, 'whoami.mjs')], {
+      encoding: 'utf8',
+      env: {
+        ...process.env, USERPROFILE: heim, HOME: heim, COMPUTERNAME: 'TESTRECHNER',
+        CLAUDE_PID: '', CLAUDE_CODE_SESSION_ID: sessionId, CLAUDE_INSTANZ_NAME: '',
+      },
+    });
+    const erster = rufe(ALT);
+    const zweiter = rufe(NEU);
+    const tabelle = JSON.parse(readFileSync(join(heim, '.claude', 'bus', 'TESTRECHNER', 'namen.json'), 'utf8'));
+    assert.deepEqual(tabelle, { [ALT]: erster, [NEU]: zweiter });
+    assert.notEqual(erster, zweiter);
+  });
+});

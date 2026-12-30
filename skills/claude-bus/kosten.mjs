@@ -54,23 +54,30 @@ function findeTranskript(sessionId) {
   return null;
 }
 
-/** Alle Modellaufrufe einer Sitzung als (Zeitpunkt, Usage). */
+/**
+ * Alle Modellaufrufe einer Sitzung als (Zeitpunkt, Usage).
+ *
+ * Je message.id einer: dieselbe Antwort steht mehrfach im Transkript, weil
+ * Streaming-Zwischenstaende eigene Zeilen bekommen. Der spaetere Eintrag
+ * gewinnt - dieselbe Regel wie in operator.mjs.
+ */
 function aufrufe(pfad) {
-  const raus = [];
+  const raus = new Map();
   for (const z of readFileSync(pfad, 'utf8').split('\n')) {
     if (!z.includes('"usage"')) continue;
     let e;
     try { e = JSON.parse(z); } catch { continue; }
     if (e.type !== 'assistant' || !e.message || !e.message.usage) continue;
+    if (e.message.model === '<synthetic>') continue;
     const u = e.message.usage;
-    raus.push({
+    raus.set(e.message.id || e.requestId || `ohne-${raus.size}`, {
       t: e.timestamp ? Date.parse(e.timestamp) : 0,
       neu: u.cache_creation_input_tokens || 0,
       gelesen: u.cache_read_input_tokens || 0,
       aus: u.output_tokens || 0,
     });
   }
-  return raus.sort((a, b) => a.t - b.t);
+  return [...raus.values()].sort((a, b) => a.t - b.t);
 }
 
 function n(x) {

@@ -17,7 +17,9 @@
 // Prozessliste ermittelt.
 
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import {
+  existsSync, mkdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync,
+} from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { homedir, platform, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -288,8 +290,19 @@ function main(argv) {
   }
 }
 
-// Direkt aufgerufen? Der Vergleich geht auch dann auf, wenn chatterdome.mjs
-// argv[1] umgebogen hat - genau so macht es bus.mjs.
-if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+/**
+ * Direkt aufgerufen, oder nur importiert? realpathSync, weil ~/.claude/skills
+ * ein Link ins Repo ist - ohne das Aufloesen endete der Aufruf darueber still
+ * mit Exit 0. Dieselbe Pruefung wie in neustart.mjs.
+ */
+function direktAufgerufen() {
+  try {
+    return import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href;
+  } catch {
+    return false;
+  }
+}
+
+if (direktAufgerufen()) {
   main(process.argv.slice(2));
 }

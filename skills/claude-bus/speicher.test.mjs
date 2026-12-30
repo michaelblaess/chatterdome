@@ -15,7 +15,9 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { oeffne, istBusy } from './speicher.mjs';
+import {
+  oeffne, istBusy, importiereJsonl, schreibe, auftrag,
+} from './speicher.mjs';
 
 const HIER = dirname(fileURLToPath(import.meta.url));
 
@@ -175,5 +177,74 @@ describe('Schema', () => {
     } finally {
       wegwerfen(dir);
     }
+  });
+});
+
+describe('Import der alten JSONL-Dateien', () => {
+  const zeile = (id, mehr = {}) => `${JSON.stringify({
+    id, ts: '2026-07-31T10:00:00.000Z', host: 'TESTRECHNER', from: 'Snorre', to: 'Marga', text: 'alt', ...mehr,
+  })}\n`;
+
+  test('holt den Altbestand herein, samt Bindung', () => {
+    const dir = tempDir();
+    try {
+      writeFileSync(join(dir, 'messages.jsonl'), zeile('alt1', { toSession: 'sid-1', bindung: 'session' }), 'utf8');
+      const db = oeffne(dir);
+      assert.equal(importiereJsonl(db, dir).auftraege, 1);
+      assert.equal(auftrag(db, 'alt1').an_session, 'sid-1');
+      db.close();
+    } finally { wegwerfen(dir); }
+  });
+
+  test('laeuft genau einmal - danach fuehrt die Datenbank', () => {
+    // Der Fall dahinter: der Import las den Bestand, ein anderer Prozess legte
+    // ab, und der Import trug dessen Zeile ein zweites Mal ohne Bindung ein.
+    const dir = tempDir();
+    try {
+      writeFileSync(join(dir, 'messages.jsonl'), zeile('alt1'), 'utf8');
+      const db = oeffne(dir);
+      importiereJsonl(db, dir);
+      writeFileSync(join(dir, 'messages.jsonl'), zeile('alt1') + zeile('neu1'), 'utf8');
+      assert.equal(importiereJsonl(db, dir).auftraege, 0);
+      assert.equal(auftrag(db, 'neu1'), undefined);
+      db.close();
+    } finally { wegwerfen(dir); }
+  });
+
+  test('scheitert er, versucht es der naechste Start erneut', () => {
+    const dir = tempDir();
+    try {
+      writeFileSync(join(dir, 'messages.jsonl'), zeile('alt1') + zeile('alt2'), 'utf8');
+      const db = oeffne(dir);
+      db.exec("CREATE TRIGGER platzt BEFORE INSERT ON auftrag WHEN new.auftrag_id = 'alt2' BEGIN SELECT RAISE(ABORT, 'voll'); END");
+      assert.throws(() => importiereJsonl(db, dir), /voll/);
+      assert.equal(auftrag(db, 'alt1'), undefined, 'kein halber Import');
+      db.exec('DROP TRIGGER platzt');
+      assert.equal(importiereJsonl(db, dir).auftraege, 2);
+      db.close();
+    } finally { wegwerfen(dir); }
+  });
+
+  test('eine unbrauchbare Zeile haelt den Rest nicht auf', () => {
+    const dir = tempDir();
+    try {
+      writeFileSync(join(dir, 'messages.jsonl'), zeile('kaputt', { to: { x: 1 } }) + zeile('alt2'), 'utf8');
+      const db = oeffne(dir);
+      assert.equal(importiereJsonl(db, dir).auftraege, 1);
+      assert.ok(auftrag(db, 'alt2'));
+      db.close();
+    } finally { wegwerfen(dir); }
+  });
+
+  test('eine schon gefuellte Datenbank behaelt ihren Stand', () => {
+    const dir = tempDir();
+    try {
+      const db = oeffne(dir);
+      schreibe(db, { auftrag_id: 'alt1', art: 'auftrag', host: 'TESTRECHNER', an: 'Marga', zustand: 'completed' });
+      writeFileSync(join(dir, 'messages.jsonl'), zeile('alt1'), 'utf8');
+      importiereJsonl(db, dir);
+      assert.equal(auftrag(db, 'alt1').zustand, 'completed');
+      db.close();
+    } finally { wegwerfen(dir); }
   });
 });

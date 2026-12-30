@@ -4,14 +4,18 @@
 // Stop-Hook sah nach, ob etwas anliegt. Eine wartende Instanz erfuhr von einem
 // Auftrag also erst, wenn sie das naechste Mal von sich aus zum Halten kam.
 //
-// Seit Claude Code 2.1.224 bindet jede Sitzung auf macOS und Linux einen
-// Unix-Socket, in den von aussen geschrieben werden darf. Damit wird aus der
-// Bringschuld ein echter Push: der Auftrag landet sofort in der Sitzung, auch
-// wenn sie gerade nur wartet.
+// Seit Claude Code 2.1.224 (macOS, Linux) und 2.1.234 (natives Windows) bindet
+// jede Sitzung einen Eingang, in den von aussen geschrieben werden darf: einen
+// Unix-Socket, unter Windows eine Named Pipe. Damit wird aus der Bringschuld
+// ein echter Push: der Auftrag landet sofort in der Sitzung, auch wenn sie
+// gerade nur wartet. Node verbindet sich mit connect() auf beide gleich.
 //
-// AUF WINDOWS GIBT ES DAS NICHT. Anthropic bietet das Feature auf nativem
-// Windows nicht an (Stand 09.08.2026), dort bleibt es beim Stop-Hook. Dieses
-// Modul meldet das sauber zurueck, statt es zu verschleiern.
+// DIE AUTH-ZEILE {"type":"auth","token":"..."} steht als erste auf der Leitung.
+// Auf macOS und Linux ist sie freiwillig, unter Windows PFLICHT: ohne sie
+// schliesst Claude Code die Verbindung und verwirft alles. Das Schreiben
+// gelingt trotzdem, von hier aus saehe es wie eine Zustellung aus - deshalb
+// wird es dort ohne Token gar nicht erst versucht.
+// https://code.claude.com/docs/en/cross-session-messaging.md
 //
 // PROTOKOLL (am 09.08.2026 auf senza ermittelt): zeilenweises JSON auf den
 // Socket, eine Nachricht je Zeile. Die Form steht nicht in der Doku, wohl aber
@@ -25,31 +29,19 @@
 // Sie kommt also an, aber der Anwender muss sie erst bestaetigen. Siehe
 // starte.mjs, das den Wert beim Start mitgibt.
 
-import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { connect } from 'node:net';
+import { leseJson, mitSperre, schreibeAtomar } from './ablage.mjs';
 
 /** Wie lange ein Zustellversuch hoechstens dauern darf, in Millisekunden. */
 const FRIST = 3000;
 
-/**
- * Kann dieser Rechner ueberhaupt ueber Sockets zustellen?
- *
- * Reine Plattformfrage, unabhaengig davon, ob gerade eine Sitzung laeuft.
- *
- * @returns {boolean}
- * true auf macOS und Linux, false auf nativem Windows.
- */
-export function sockelFaehig() {
-  // Nicht mehr die Plattform, sondern der Eintrag entscheidet: mit gesetztem
-  // CLAUDE_CODE_HARBOR_KITE bindet Claude Code auch unter Windows einen Kanal,
-  // dort eine Named Pipe (cc-msg-<32 hex> statt cc-socks/<pid>.sock). Node
-  // verbindet sich mit connect() auf beide gleich. Ob es im Einzelfall geht,
-  // beantwortet sockets.json - und ob es ANKOMMT, nur die Zielsitzung.
-  return true;
-}
-
 const pfadTabelle = (datenDir) => join(datenDir, 'sockets.json');
+
+/** Schreibt die Tabelle. Nur fuer den Benutzer lesbar, sie enthaelt die Token. */
+function speichere(datenDir, tabelle) {
+  schreibeAtomar(pfadTabelle(datenDir), `${JSON.stringify(tabelle, null, 1)}\n`, { modus: 0o600 });
+}
 
 /**
  * Liest die Zuordnung Session-ID zu Socket-Pfad.
@@ -67,14 +59,7 @@ const pfadTabelle = (datenDir) => join(datenDir, 'sockets.json');
  * auf den Stop-Hook zurueck.
  */
 export function ladeSockets(datenDir) {
-  const datei = pfadTabelle(datenDir);
-  if (!existsSync(datei)) return {};
-  try {
-    const d = JSON.parse(readFileSync(datei, 'utf8'));
-    return d && typeof d === 'object' && !Array.isArray(d) ? d : {};
-  } catch {
-    return {};
-  }
+  return leseJson(pfadTabelle(datenDir));
 }
 
 /** So lange bleibt ein neuer Eintrag vom Aufraeumen verschont. */
@@ -97,29 +82,24 @@ export const SCHONFRIST_MS = 10 * 60 * 1000;
  */
 export function merkeSocket(datenDir, sessionId, pfad, token = '') {
   if (!sessionId || !pfad) return false;
-  const tabelle = ladeSockets(datenDir);
-  const vorher = eintrag(tabelle[sessionId]);
-  if (vorher.pfad === pfad && vorher.token === token) return true;
   // Seit dem 21.08.2026 ein Objekt statt eines blossen Pfades: der Token
   // gehoert dazu, siehe eintrag(). Gelesen werden weiterhin beide Formen.
   // "seit" schuetzt den frischen Eintrag vor dem Aufraeumen anderer Sitzungen,
   // siehe raeumeSockets.
   const neu = token ? { pfad, token, seit: Date.now() } : { pfad, seit: Date.now() };
-  // Lesen, Ergaenzen, Schreiben ist nicht atomar. Starten mehrere Sitzungen
-  // gleichzeitig, kann ein zweiter Hook den eigenen Eintrag ueberschreiben.
-  // Deshalb nach dem Schreiben nachsehen und notfalls auf dem neuen Stand
-  // wiederholen - eine Sperrdatei waere fuer drei Zeilen JSON zu viel.
-  for (let versuch = 0; versuch < 3; versuch++) {
-    const aktuell = versuch === 0 ? tabelle : ladeSockets(datenDir);
-    aktuell[sessionId] = neu;
-    try {
-      writeFileSync(pfadTabelle(datenDir), JSON.stringify(aktuell, null, 1) + '\n', 'utf8');
-    } catch {
-      return false;
-    }
-    if (eintrag(ladeSockets(datenDir)[sessionId]).pfad === pfad) return true;
+  try {
+    return mitSperre(pfadTabelle(datenDir), () => {
+      const tabelle = ladeSockets(datenDir);
+      const vorher = eintrag(tabelle[sessionId]);
+      if (vorher.pfad !== pfad || vorher.token !== token) {
+        tabelle[sessionId] = neu;
+        speichere(datenDir, tabelle);
+      }
+      return true;
+    });
+  } catch {
+    return false;
   }
-  return false;
 }
 
 /**
@@ -166,6 +146,15 @@ export function raeumeSockets(datenDir, lebende, { jetzt = Date.now(), schonfris
   // Dieselbe Vorsicht wie beim Namensaufraeumen in whoami.mjs.
   if (aktiv.size === 0) return 0;
 
+  try {
+    return mitSperre(pfadTabelle(datenDir), () => raeumeUnterSperre(datenDir, aktiv, jetzt, schonfrist));
+  } catch {
+    return 0;
+  }
+}
+
+/** Der Teil von raeumeSockets, der nicht unterbrochen werden darf. */
+function raeumeUnterSperre(datenDir, aktiv, jetzt, schonfrist) {
   const tabelle = ladeSockets(datenDir);
   const vorher = Object.keys(tabelle).length;
   for (const [sid, wert] of Object.entries(tabelle)) {
@@ -181,13 +170,7 @@ export function raeumeSockets(datenDir, lebende, { jetzt = Date.now(), schonfris
     delete tabelle[sid];
   }
   const entfernt = vorher - Object.keys(tabelle).length;
-  if (entfernt > 0) {
-    try {
-      writeFileSync(pfadTabelle(datenDir), `${JSON.stringify(tabelle, null, 1)}\n`, 'utf8');
-    } catch {
-      return 0;
-    }
-  }
+  if (entfernt > 0) speichere(datenDir, tabelle);
   return entfernt;
 }
 
@@ -222,10 +205,10 @@ export function nutzlast(text) {
  * @returns {Promise<string>}
  * Leerer String bei Erfolg, sonst der Grund.
  */
-export function schreibeInSocket(pfad, text, token = '') {
+export function schreibeInSocket(pfad, text, token = '', system = process.platform) {
   return new Promise((fertig) => {
-    if (!sockelFaehig()) return fertig('auf Windows gibt es keinen Inbox-Socket');
     if (!pfad) return fertig('kein Socket bekannt');
+    if ('win32' === system && !token) return fertig('ohne Token nimmt die Sitzung unter Windows nichts an');
 
     let erledigt = false;
     const ende = (grund) => {
@@ -236,8 +219,7 @@ export function schreibeInSocket(pfad, text, token = '') {
     };
 
     const verbindung = connect(pfad, () => {
-      // Der Auth-Frame MUSS die erste Zeile der Verbindung sein. Ohne ihn
-      // behandelt die Zielsitzung die Nachricht als unbeglaubigt.
+      // Der Auth-Frame MUSS die erste Zeile der Verbindung sein, siehe oben.
       const auth = token ? JSON.stringify({ type: 'auth', token }) + '\n' : '';
       verbindung.write(auth + nutzlast(text), (fehler) => {
         // Erst nach dem Schreiben schliessen. Ein sofortiges destroy() nach
@@ -261,8 +243,8 @@ export function schreibeInSocket(pfad, text, token = '') {
 /**
  * Stellt einem Empfaenger sofort zu, sofern das hier geht.
  *
- * Die eine Stelle, an der alle Bedingungen zusammenkommen - Plattform,
- * Einstellung, bekannte Sitzung, erreichbarer Socket. Der Aufrufer bekommt ein
+ * Die eine Stelle, an der alle Bedingungen zusammenkommen - Einstellung,
+ * bekannte Sitzung, erreichbarer Socket. Der Aufrufer bekommt ein
  * Ergebnis, das er dem Anwender direkt zeigen kann.
  *
  * @param {object} lage
@@ -275,7 +257,6 @@ export function schreibeInSocket(pfad, text, token = '') {
  */
 export async function sofortZustellen({ datenDir, sessionId, text, modus }) {
   if (modus === 'stop-hook') return { zugestellt: false, grund: 'per Einstellung abgeschaltet' };
-  if (!sockelFaehig()) return { zugestellt: false, grund: 'Windows kennt den Inbox-Socket nicht' };
   if (!sessionId) return { zugestellt: false, grund: 'Empfänger ist keiner Sitzung zugeordnet' };
 
   const { pfad, token } = eintrag(ladeSockets(datenDir)[sessionId]);

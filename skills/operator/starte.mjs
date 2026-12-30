@@ -20,29 +20,10 @@
 //   node starte.mjs -- --resume       alles nach -- geht an claude durch
 
 import { spawn } from 'node:child_process';
-import { readFileSync, existsSync, mkdirSync } from 'node:fs';
-import { homedir, hostname } from 'node:os';
-import { join } from 'node:path';
-import { ladePool } from './pool.mjs';
+import { ladeNamen, ladePool } from './pool.mjs';
 import { vergibNamen } from './vergabe.mjs';
 
-function rechner() {
-  return (process.env.COMPUTERNAME || hostname().split('.')[0]).toUpperCase();
-}
-
-function namenDatei() {
-  const d = join(homedir(), '.claude', 'bus', rechner());
-  mkdirSync(d, { recursive: true });
-  return join(d, 'namen.json');
-}
-
-function ladeNamen() {
-  const p = namenDatei();
-  if (!existsSync(p)) return {};
-  try { return JSON.parse(readFileSync(p, 'utf8')); } catch { return {}; }
-}
-
-// ladePool kommt aus pool.mjs - eine Quelle fuer alle drei Nutzer.
+// ladeNamen und ladePool kommen aus pool.mjs - eine Quelle fuer alle Nutzer.
 
 // --- Argumente: alles nach -- geht unveraendert an claude ---------------------
 

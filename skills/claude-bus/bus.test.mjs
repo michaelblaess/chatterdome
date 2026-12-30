@@ -29,6 +29,8 @@ function busUmgebung(t) {
   const wurzel = mkdtempSync(join(tmpdir(), 'bus-cli-'));
   const hostDir = join(wurzel, RECHNER);
   mkdirSync(hostDir, { recursive: true });
+  // Eigenes HOME: "send" schlaegt nach, ob die Zielsitzung laeuft.
+  const sitzungen = join(wurzel, 'heim', '.claude', 'sessions');
   t.after(() => rmSync(wurzel, { recursive: true, force: true }));
 
   return {
@@ -36,6 +38,12 @@ function busUmgebung(t) {
     hostDir,
     /** Schreibt die Zuordnung Session-ID zu Name neu - das ist die Pacht. */
     namen(tabelle) {
+      // Wer hier steht, laeuft auch. Die PID ist die des Testlaufs - sie lebt.
+      rmSync(sitzungen, { recursive: true, force: true });
+      mkdirSync(sitzungen, { recursive: true });
+      Object.keys(tabelle).forEach((sessionId, i) => writeFileSync(
+        join(sitzungen, `${i}.json`), JSON.stringify({ pid: process.pid, sessionId }), 'utf8',
+      ));
       writeFileSync(join(hostDir, 'namen.json'), JSON.stringify(tabelle, null, 1), 'utf8');
     },
     /**
@@ -49,6 +57,8 @@ function busUmgebung(t) {
       const umgebung = {
         ...process.env,
         CLAUDE_BUS_DIR: wurzel,
+        HOME: join(wurzel, 'heim'),
+        USERPROFILE: join(wurzel, 'heim'),
         CLAUDE_CODE_SESSION_ID: sitzung,
         // Der Verfall haette in diesen Tests nichts zu tun (alles frisch),
         // wird aber abgeschaltet, damit die Pruefungen sich nicht gegenseitig

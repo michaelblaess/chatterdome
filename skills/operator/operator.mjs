@@ -16,7 +16,7 @@
 //   node operator.mjs reset-names         beendete Sitzungen aufraeumen
 //   node operator.mjs stop <name>         Instanz beenden (fragt nach)
 
-import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, statSync, openSync, readSync, closeSync } from 'node:fs';
+import { readFileSync, existsSync, mkdirSync, readdirSync, statSync, openSync, readSync, closeSync } from 'node:fs';
 import { homedir, hostname, platform, release } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -24,15 +24,17 @@ import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { dirname } from 'node:path';
-import { ladePool, aktivesMotiv, alleMotive, setzeMotiv } from './pool.mjs';
-import { ladeInstanzen } from './instanzen.mjs';
-import { prozessName } from './prozess.mjs';
+import { aktivesMotiv, alleMotive, frischeSitzungen, setzeMotiv } from './pool.mjs';
+import { ermittleInstanzen } from './instanzen.mjs';
+import { istFremd, prozessName } from './prozess.mjs';
 import { findeTranskript, letzteZeilen } from './transkript.mjs';
 import { aufgabeAusEintrag } from './aufgabe.mjs';
 // Nur zum Anzeigen wartender Post. bus.mjs fuehrt beim Import nichts aus.
 import { offeneNachrichten } from '../claude-bus/bus.mjs';
 import { oeffne as oeffneBus } from '../claude-bus/speicher.mjs';
 import { pachtEndet } from '../claude-bus/pacht.mjs';
+import { leseJson, mitSperre, schreibeAtomar } from '../claude-bus/ablage.mjs';
+import { ladeLimits } from './limits.mjs';
 
 const R = '\x1b[0m', FETT = '\x1b[1m', GRAU = '\x1b[38;5;244m';
 const GRUEN = '\x1b[38;5;77m', GELB = '\x1b[38;5;221m', ROT = '\x1b[38;5;203m';
@@ -60,27 +62,15 @@ function datenDir() {
 
 const namenDatei = () => join(datenDir(), 'namen.json');
 
-function ladeNamen() {
-  if (!existsSync(namenDatei())) return {};
-  try { return JSON.parse(readFileSync(namenDatei(), 'utf8')); } catch { return {}; }
-}
+const ladeNamen = () => leseJson(namenDatei());
 
+/** Schreibt die Namenstabelle. Nur innerhalb von mitSperre aufrufen. */
 function speichereNamen(t) {
-  writeFileSync(namenDatei(), JSON.stringify(t, null, 1), 'utf8');
+  schreibeAtomar(namenDatei(), JSON.stringify(t, null, 1));
 }
 
-// ladePool, aktivesMotiv, alleMotive und setzeMotiv kommen aus pool.mjs -
-// eine Quelle fuer Operator, Starter und Hook.
-
-function vergibName(tabelle, sessionId) {
-  if (tabelle[sessionId]) return tabelle[sessionId];
-  const pool = ladePool();
-  const vergeben = new Set(Object.values(tabelle));
-  const frei = pool.filter((n) => !vergeben.has(n));
-  const name = frei.length ? frei[0] : `${pool[0]}-${Object.keys(tabelle).length + 1}`;
-  tabelle[sessionId] = name;
-  return name;
-}
+// aktivesMotiv, alleMotive und setzeMotiv kommen aus pool.mjs - eine Quelle
+// fuer Operator, Starter und Hook.
 
 // ---------------------------------------------------------------------------
 // Instanzen und Transkripte
@@ -174,7 +164,9 @@ function leseTranskript(pfad, { voll = false } = {}) {
       }
     }
 
-    if (e.type === 'assistant' && e.message) {
+    // <synthetic> sind Abbruch- und Fehlerzeilen von Claude Code selbst: kein
+    // Modell, alle Zaehler 0. Sie wuerden den echten Stand davor verdecken.
+    if (e.type === 'assistant' && e.message && e.message.model !== '<synthetic>') {
       const u = e.message.usage;
       if (u && !kontextGesetzt) {
         ergebnis.kontext = (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0);
@@ -288,14 +280,43 @@ function kontextFarbe(k) {
 // Aktionen
 // ---------------------------------------------------------------------------
 
+/** Wartende zuerst: nur bei ihnen steht die Arbeit, bis jemand eingreift. */
+const RANG = { waiting: 0, busy: 1, shell: 2 };
+const rang = (status) => RANG[status] ?? 3;
+
+/** Was Claude Code als waitingFor meldet, in Worten. Unbekanntes bleibt woertlich. */
+const WARTEGRUND = {
+  'permission prompt': 'eine Freigabe',
+  'input needed': 'eine Eingabe',
+  'sandbox request': 'eine Sandbox-Freigabe',
+  'worker request': 'die Anfrage eines Unteragenten',
+  'dialog open': 'einen offenen Dialog',
+};
+
+function wartegrund(z) {
+  return WARTEGRUND[z.wartetAuf] || z.wartetAuf || 'eine Reaktion';
+}
+
+/**
+ * Alle laufenden Instanzen mit ihren Kennzahlen.
+ *
+ * Liest nur. Bis zum 30.12.2026 vergab diese Funktion fehlende Namen und
+ * schrieb namen.json bei jedem Takt zurueck - ein gleichzeitig startendes
+ * Fenster verlor dabei seinen Namen (gemessen: 6 von 100 Starts). Namen vergibt
+ * allein whoami.mjs beim Sitzungsstart, bis dahin steht hier die Kurzform der
+ * Session-ID.
+ *
+ * @returns {{zeilen: object[], fehler: string}}
+ * fehler ist gesetzt, wenn die Liste nicht vollstaendig ermittelt werden konnte.
+ */
 function sammle({ voll = false } = {}) {
-  const instanzen = ladeInstanzen();
+  const { liste: instanzen, fehler } = ermittleInstanzen();
   const namen = ladeNamen();
   const selbst = process.env.CLAUDE_CODE_SESSION_ID;
   const jetzt = Date.now();
 
   const zeilen = instanzen.map((i) => {
-    const name = vergibName(namen, i.sessionId);
+    const name = namen[i.sessionId] || i.sessionId.slice(0, 8);
     const pfad = findeTranskript(i.sessionId);
     const t = leseTranskript(pfad, { voll });
 
@@ -313,7 +334,9 @@ function sammle({ voll = false } = {}) {
     const gespraech = null === beginn ? laufzeit : jetzt - beginn;
 
     return {
-      name, status: i.status, pid: i.pid,
+      name, status: i.status || 'unbekannt',
+      wartetAuf: i.status === 'waiting' ? (i.waitingFor || null) : null,
+      pid: i.pid,
       sessionId: i.sessionId, selbst: i.sessionId === selbst,
       laufzeit, gespraech, fortgesetzt: gespraech - laufzeit > 300_000,
       pfad, post, ...t,
@@ -324,30 +347,29 @@ function sammle({ voll = false } = {}) {
       cwd: t.cwd || i.cwd,
     };
   });
-  speichereNamen(namen);
-  zeilen.sort((a, b) => (a.status === b.status ? a.name.localeCompare(b.name) : a.status === 'busy' ? -1 : 1));
-  return zeilen;
+  zeilen.sort((a, b) => rang(a.status) - rang(b.status) || a.name.localeCompare(b.name));
+  return { zeilen, fehler };
 }
 
-function zeigeTabelle(zeilen, { voll = false, clear = false } = {}) {
+function zeigeTabelle({ zeilen, fehler }, { voll = false, clear = false } = {}) {
   if (clear) process.stdout.write('\x1b[2J\x1b[H');
   if (!zeilen.length) {
-    console.log(`\n  ${GELB}Keine laufenden Instanzen gefunden.${R}\n`);
+    console.log(`\n  ${fehler ? ROT : GELB}${fehler || 'Keine laufenden Instanzen gefunden.'}${R}\n`);
     return;
   }
 
   const stand = new Date().toLocaleString('de-DE', { dateStyle: 'short', timeStyle: 'short' });
   console.log(`\n  ${CYAN}${FETT}Claude-Instanzen auf ${rechner()}${R}   ${GRAU}${stand}${R}\n`);
 
-  let kopf = `  ${'Name'.padEnd(13)}${'Status'.padEnd(7)}${'Ordner'.padEnd(24)}${'Modell'.padEnd(9)}${'Läuft'.padStart(8)}${'Kontext'.padStart(10)}`;
+  let kopf = `  ${'Name'.padEnd(13)}${'Status'.padEnd(9)}${'Ordner'.padEnd(24)}${'Modell'.padEnd(9)}${'Läuft'.padStart(8)}${'Kontext'.padStart(10)}`;
   if (voll) kopf += `${'Tokens'.padStart(11)}`;
   console.log(`${GRAU}${kopf}${R}`);
-  console.log(`${GRAU}  ${'-'.repeat(voll ? 82 : 71)}${R}`);
+  console.log(`${GRAU}  ${'-'.repeat(voll ? 84 : 73)}${R}`);
 
   for (const z of zeilen) {
-    const farbe = z.status === 'busy' ? GRUEN : '';
+    const farbe = z.status === 'busy' ? GRUEN : z.status === 'waiting' ? GELB : '';
     const marke = z.selbst ? '*' : ' ';
-    let text = `${marke} ${z.name.padEnd(12)}${farbe}${z.status.padEnd(7)}${R}`
+    let text = `${marke} ${z.name.padEnd(12)}${farbe}${z.status.padEnd(9)}${R}`
       + `${kuerze(ordnerKurz(z.cwd), 23).padEnd(24)}`
       + `${GRAU}${modellKurz(z.modell).padEnd(9)}${R}`
       + `${(dauer(z.laufzeit) + (z.fortgesetzt ? '+' : '')).padStart(8)}`
@@ -359,6 +381,11 @@ function zeigeTabelle(zeilen, { voll = false, clear = false } = {}) {
   const busy = zeilen.filter((z) => z.status === 'busy').length;
   const plus = zeilen.some((z) => z.fortgesetzt) ? '   + = fortgesetzte Sitzung' : '';
   console.log(`\n  ${GRAU}${zeilen.length} Instanzen, davon ${busy} beschäftigt   * = diese Sitzung${plus}${R}`);
+
+  for (const z of zeilen.filter((x) => x.status === 'waiting')) {
+    console.log(`  ${GELB}${z.name} wartet auf ${wartegrund(z)}${R}`);
+  }
+  if (fehler) console.log(`  ${ROT}Liste womöglich unvollständig: ${fehler}${R}`);
 
   // Post an wartende Instanzen bleibt liegen, bis jemand sie anstösst.
   const mitPost = zeilen.filter((z) => z.post > 0);
@@ -379,7 +406,7 @@ function zeigeTabelle(zeilen, { voll = false, clear = false } = {}) {
 }
 
 function zeigeDetail(suchName) {
-  const zeilen = sammle({ voll: true });
+  const { zeilen, fehler } = sammle({ voll: true });
   const gesucht = suchName.toLowerCase();
 
   // Alias: alle Instanzen nacheinander im Detail, mit nur einem Sammellauf
@@ -391,6 +418,7 @@ function zeigeDetail(suchName) {
   const z = zeilen.find((x) => x.name.toLowerCase() === gesucht);
   if (!z) {
     console.log(`\n  ${GELB}Keine Instanz namens "${suchName}".${R}`);
+    if (fehler) console.log(`  ${ROT}${fehler}${R}`);
     console.log(`  ${GRAU}Bekannt: ${zeilen.map((x) => x.name).join(', ')} (oder all)${R}\n`);
     process.exitCode = 1;
     return;
@@ -406,7 +434,8 @@ function druckeDetail(z) {
 
   console.log(`\n  ${CYAN}${FETT}${z.name}${R}${z.selbst ? `  ${GRAU}(diese Sitzung)${R}` : ''}\n`);
   const p = (k, v) => console.log(`    ${GRAU}${k.padEnd(18)}${R}${v}`);
-  p('Status', z.status === 'busy' ? `${GRUEN}busy${R}` : 'idle');
+  p('Status', z.status === 'busy' ? `${GRUEN}busy${R}` : z.status);
+  if (z.status === 'waiting') p('Wartet auf', `${GELB}${wartegrund(z)}${R}`);
   p('Ordner', ordnerKurz(z.cwd));
   p('Läuft seit', z.fortgesetzt
     ? `${dauer(z.laufzeit)} ${GRAU}(Prozess, fortgesetzte Sitzung)${R}`
@@ -449,10 +478,10 @@ async function frage(text) {
 }
 
 async function stoppe(suchName, { ohneRueckfrage = false } = {}) {
-  const zeilen = sammle();
+  const { zeilen, fehler } = sammle();
   const z = zeilen.find((x) => x.name.toLowerCase() === suchName.toLowerCase());
   if (!z) {
-    console.log(`\n  ${GELB}Keine Instanz namens "${suchName}".${R}\n`);
+    console.log(`\n  ${GELB}Keine Instanz namens "${suchName}".${R}${fehler ? `\n  ${ROT}${fehler}${R}` : ''}\n`);
     process.exitCode = 1;
     return;
   }
@@ -487,10 +516,17 @@ async function stoppe(suchName, { ohneRueckfrage = false } = {}) {
   // geschieht das schnell. Ein SIGTERM ginge dann an einen unbeteiligten
   // Prozess, und weil Windows dafuer TerminateProcess benutzt, stirbt der
   // ohne jede Chance aufzuraeumen.
+  //
+  // Der Name allein genuegt nicht: die Nummer kann an eine ANDERE Claude-Sitzung
+  // gegangen sein. Deshalb zusaetzlich die Startzeit aus der Sitzungsdatei.
   const traeger = prozessName(z.pid);
-  if (!traeger.includes('claude')) {
-    const was = traeger ? `"${traeger}"` : 'nicht ermittelbar';
-    console.log(`\n  ${ROT}PID ${z.pid} gehört nicht mehr zu Claude (${was}).${R}`);
+  const eintrag = ermittleInstanzen({ jeProzess: true }).liste
+    .find((i) => Number(i.pid) === Number(z.pid) && i.sessionId === z.sessionId);
+  const vertauscht = !eintrag || istFremd(eintrag, { gruendlich: true });
+  if (!traeger.includes('claude') || vertauscht) {
+    let was = traeger ? `"${traeger}"` : 'nicht ermittelbar';
+    if (traeger.includes('claude')) was = 'inzwischen eine andere Sitzung';
+    console.log(`\n  ${ROT}PID ${z.pid} gehört nicht mehr zu ${z.name} (${was}).${R}`);
     console.log(`  ${GRAU}Nichts beendet. Liste mit "chatterdome status" neu holen.${R}\n`);
     process.exitCode = 1;
     return;
@@ -586,32 +622,43 @@ function werdeOperator() {
     return;
   }
 
-  const namen = ladeNamen();
-  const alt = namen[meine];
-  if (alt === ziel) {
+  let abgeloest = null;
+  const ergebnis = mitSperre(namenDatei(), () => {
+    const namen = ladeNamen();
+    const alt = namen[meine];
+    if (alt === ziel) return { schon: true };
+
+    // Einer laufenden Sitzung wird der Name NICHT weggenommen - sonst zeigt die
+    // Tabelle mitten im Betrieb zwei verschiedene Instanzen unter einem Namen.
+    // Laesst sich die Liste nicht sicher ermitteln, gilt der Inhaber als laufend.
+    const inhaber = Object.entries(namen).find(([sid, n]) => n === ziel && sid !== meine);
+    if (inhaber) {
+      const { liste, sicher } = ermittleInstanzen();
+      if (!sicher || liste.some((i) => i.sessionId === inhaber[0])) return { besetzt: inhaber[0] };
+      abgeloest = inhaber[0];
+      delete namen[abgeloest];
+    }
+
+    namen[meine] = ziel;
+    speichereNamen(namen);
+    return { alt };
+  });
+
+  if (ergebnis.schon) {
     console.log(`\n  ${GRAU}Heisst bereits ${ziel}.${R}\n`);
     return;
   }
-
-  // Einer laufenden Sitzung wird der Name NICHT weggenommen - sonst zeigt die
-  // Tabelle mitten im Betrieb zwei verschiedene Instanzen unter einem Namen.
-  const inhaber = Object.entries(namen).find(([sid, n]) => n === ziel && sid !== meine);
-  if (inhaber) {
-    const laeuft = ladeInstanzen().some((i) => i.sessionId === inhaber[0]);
-    if (laeuft) {
-      console.log(`\n  ${GELB}${ziel} ist an eine laufende Sitzung vergeben (${inhaber[0].slice(0, 8)}).${R}`);
-      console.log(`  ${GRAU}Dort beenden oder einen anderen Namen wählen.${R}\n`);
-      process.exitCode = 1;
-      return;
-    }
-    // Dieselbe Regel wie beim Aufraeumen: mit dem Namen geht das Postfach.
-    // Sonst faende ich hier gleich die Auftraege meines Vorgaengers vor.
-    postfachSchliessen([[inhaber[0], ziel]]);
-    delete namen[inhaber[0]];
+  if (ergebnis.besetzt) {
+    console.log(`\n  ${GELB}${ziel} ist an eine laufende Sitzung vergeben (${ergebnis.besetzt.slice(0, 8)}).${R}`);
+    console.log(`  ${GRAU}Dort beenden oder einen anderen Namen wählen.${R}\n`);
+    process.exitCode = 1;
+    return;
   }
+  // Dieselbe Regel wie beim Aufraeumen: mit dem Namen geht das Postfach. Sonst
+  // faende ich hier gleich die Auftraege meines Vorgaengers vor.
+  if (abgeloest) postfachSchliessen([[abgeloest, ziel]]);
 
-  namen[meine] = ziel;
-  speichereNamen(namen);
+  const { alt } = ergebnis;
   console.log(`\n  ${GRUEN}${alt ? `${alt} heisst jetzt ${ziel}` : `Name ${ziel} uebernommen`}.${R}`);
   console.log(`  ${GRAU}Die Statuszeile zieht den Namen bei ihrem nächsten Neuzeichnen nach.${R}\n`);
 }
@@ -660,7 +707,7 @@ async function holeVonFerne(host) {
     }
   }
   if (!stdout) {
-    return { host, rechner: host.toUpperCase(), instanzen: [], fehler: letzterFehler || 'nicht erreichbar' };
+    return ohneAntwort(host, letzterFehler || 'nicht erreichbar');
   }
 
   try {
@@ -671,15 +718,23 @@ async function holeVonFerne(host) {
       system: daten.system || null,
       claudeVersion: daten.claudeVersion || null,
       anmeldung: daten.anmeldung || null,
+      // Die Gegenseite kann eine aeltere Fassung haben, die das nicht kennt.
+      limits: daten.limits || null,
       instanzen: daten.instanzen,
-      fehler: null,
+      ...(daten.unvollstaendig ? { unvollstaendig: true } : {}),
+      fehler: daten.fehler || null,
     };
   } catch {
     // Faellt eine gefaerbte Tabelle statt JSON zurueck, kennt die Gegenseite
     // --json noch nicht. Der rohe Parserfehler ("Unexpected token") sagt das
     // nicht und schickt einen auf die falsche Faehrte.
-    return { host, rechner: host.toUpperCase(), instanzen: [], fehler: 'keine JSON-Antwort - dort git pull noetig?' };
+    return ohneAntwort(host, 'keine JSON-Antwort - dort git pull noetig?');
   }
+}
+
+/** Ein Rechner, von dem es keine Liste gibt - das ist etwas anderes als eine leere. */
+function ohneAntwort(host, fehler) {
+  return { host, rechner: host.toUpperCase(), instanzen: [], limits: null, unvollstaendig: true, fehler };
 }
 
 /**
@@ -726,19 +781,21 @@ async function sammleMesh({ voll = false } = {}) {
   const online = await tailscaleOnline();
   const antworten = await Promise.all(fremde.map((h) => {
     if (online && online.get(h.toLowerCase()) === false) {
-      return { host: h, rechner: h.toUpperCase(), instanzen: [], fehler: 'offline (Tailscale)' };
+      return ohneAntwort(h, 'offline (Tailscale)');
     }
     return holeVonFerne(h);
   }));
-  const eigeneInstanzen = sammle({ voll });
+  const { zeilen: eigeneInstanzen, fehler } = sammle({ voll });
   const eigen = {
     host: selbst.toLowerCase(),
     rechner: selbst,
     system: systemName(),
     claudeVersion: claudeVersion(eigeneInstanzen),
     anmeldung: anmeldungBis(),
+    limits: ladeLimits(datenDir()),
     instanzen: eigeneInstanzen,
-    fehler: null,
+    ...(fehler ? { unvollstaendig: true } : {}),
+    fehler: fehler || null,
   };
   return [eigen, ...antworten];
 }
@@ -749,27 +806,30 @@ function zeigeMesh(bloecke) {
   for (const b of bloecke) {
     if (b.fehler) {
       console.log(`  ${GELB}${b.rechner.padEnd(12)}${R}${GRAU}${b.fehler}${R}`);
-      continue;
-    }
-    if (!b.instanzen.length) {
+    } else if (!b.instanzen.length) {
       console.log(`  ${CYAN}${b.rechner.padEnd(12)}${R}${GRAU}keine Instanzen${R}`);
       continue;
     }
     for (const z of b.instanzen) {
       gesamt += 1;
       const marke = z.selbst ? '*' : ' ';
-      const farbe = z.status === 'busy' ? GRUEN : GRAU;
+      const farbe = z.status === 'busy' ? GRUEN : z.status === 'waiting' ? GELB : GRAU;
       console.log(
         `${marke} ${CYAN}${kuerze(b.rechner, 11).padEnd(12)}${R}`
         + `${z.name.padEnd(13)}`
-        + `${farbe}${z.status.padEnd(7)}${R}`
+        + `${farbe}${(z.status || '').padEnd(9)}${R}`
         + `${kuerze(ordnerKurz(z.cwd), 22).padEnd(23)}`
         + `${GRAU}${modellKurz(z.modell).padEnd(10)}${R}`
         + `${kontextFarbe(z.kontext)}${(z.kontext ? `${Math.round(z.kontext / 1000)}k` : '-').padStart(8)}${R}`,
       );
     }
   }
-  const nichtDa = bloecke.filter((b) => b.fehler).length;
+  for (const b of bloecke) {
+    for (const z of b.instanzen.filter((x) => x.status === 'waiting')) {
+      console.log(`  ${GELB}${z.name}@${b.rechner} wartet auf ${wartegrund(z)}${R}`);
+    }
+  }
+  const nichtDa = bloecke.filter((b) => b.fehler && !b.instanzen.length).length;
   console.log(`\n  ${GRAU}${gesamt} Instanz(en) auf ${bloecke.length - nichtDa} Rechner(n)`
     + `${nichtDa ? `, ${nichtDa} nicht erreichbar` : ''}   * = diese Sitzung${R}\n`);
 }
@@ -880,7 +940,7 @@ function claudeVersion(zeilen) {
   }
 }
 
-function alsJson(zeilen, { einzeilig = false } = {}) {
+function alsJson({ zeilen, fehler }, { einzeilig = false } = {}) {
   const daten = {
     rechner: rechner(),
     system: systemName(),
@@ -888,21 +948,45 @@ function alsJson(zeilen, { einzeilig = false } = {}) {
     anmeldung: anmeldungBis(),
     zeit: new Date().toISOString(),
     anzahl: zeilen.length,
+    limits: ladeLimits(datenDir()),
     instanzen: zeilen,
+    ...(fehler ? { unvollstaendig: true, fehler } : {}),
   };
   process.stdout.write(`${JSON.stringify(daten, null, einzeilig ? 0 : 1)}\n`);
 }
 
-function raeumeNamen() {
-  const namen = ladeNamen();
-  const aktiv = new Set(ladeInstanzen().map((i) => i.sessionId));
+/**
+ * Entfernt die Namen beendeter Sitzungen.
+ *
+ * Loescht nur, wenn feststeht, wer laeuft: mit dem Namen werden auch die
+ * offenen Auftraege der Sitzung zurueckgenommen, und das laesst sich nicht
+ * rueckgaengig machen.
+ *
+ * @param {{erzwungen?: boolean}} [optionen]
+ * erzwungen (--force) raeumt auch dann, wenn nachweislich keine Instanz laeuft.
+ * Eine gescheiterte Abfrage uebergeht es nicht.
+ */
+function raeumeNamen({ erzwungen = false } = {}) {
   const neu = {};
   const beendet = [];
-  for (const [sid, name] of Object.entries(namen)) {
-    if (aktiv.has(sid)) neu[sid] = name;
-    else beendet.push([sid, name]);
+  const absage = mitSperre(namenDatei(), () => {
+    const namen = ladeNamen();
+    const { liste, sicher, fehler } = ermittleInstanzen();
+    if (!sicher) return fehler;
+    if (!liste.length && !erzwungen) return 'Es läuft keine Instanz, das beträfe alle Namen. Mit --force trotzdem aufräumen.';
+    const aktiv = new Set([...frischeSitzungen(), ...liste.map((i) => i.sessionId)]);
+    for (const [sid, name] of Object.entries(namen)) {
+      if (aktiv.has(sid)) neu[sid] = name;
+      else beendet.push([sid, name]);
+    }
+    speichereNamen(neu);
+    return '';
+  });
+  if (absage) {
+    console.log(`\n  ${GELB}Nichts aufgeräumt.${R} ${GRAU}${absage}${R}\n`);
+    process.exitCode = 1;
+    return;
   }
-  speichereNamen(neu);
   const zurueck = postfachSchliessen(beendet);
   console.log(`\n  ${GRUEN}${beendet.length} Zuordnung(en) beendeter Sitzungen entfernt, ${Object.keys(neu).length} aktiv.${R}`);
   console.log(zurueck.length
@@ -976,11 +1060,11 @@ switch (befehl) {
     } else if (json) {
       // "status all --json" ist dasselbe wie "status --json" - all ist nur in
       // der Detailansicht ein Sonderfall.
-      const alle = sammle({ voll });
+      const { zeilen: alle, fehler } = sammle({ voll });
       const gefiltert = rest[0] && rest[0] !== 'all'
         ? alle.filter((z) => z.name.toLowerCase() === rest[0].toLowerCase())
         : alle;
-      alsJson(gefiltert);
+      alsJson({ zeilen: gefiltert, fehler });
     } else if (rest[0]) zeigeDetail(rest[0]);
     else zeigeTabelle(sammle({ voll }), { voll });
     break;
@@ -994,7 +1078,7 @@ switch (befehl) {
   case 'names': zeigeNamen(argv); break;
   // Englische Namen sind fuehrend, die deutschen bleiben als stille Aliase.
   case 'motif': case 'motiv': case 'motive': zeigeMotive(rest[0]); break;
-  case 'reset-names': raeumeNamen(); break;
+  case 'reset-names': raeumeNamen({ erzwungen: argv.includes('--force') }); break;
   case 'become-operator': case 'werde-operator': werdeOperator(); break;
   default:
     console.log(`
@@ -1007,7 +1091,8 @@ switch (befehl) {
     stop <Name>         Instanz beenden (fragt nach, --force überspringt)
     names               vergebene Namen
     motif [schlüssel]   Namensmotive anzeigen oder umschalten
-    reset-names         Zuordnungen beendeter Sitzungen aufräumen
+    reset-names         Zuordnungen beendeter Sitzungen aufräumen (--force auch
+                        dann, wenn keine Instanz läuft)
     become-operator     diese Sitzung auf den reservierten Namen umbenennen
 
     --tokens            zusätzlich den Gesamtverbrauch (langsamer)

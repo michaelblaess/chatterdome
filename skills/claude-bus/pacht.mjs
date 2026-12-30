@@ -126,11 +126,22 @@ export function pachtEndet(db, sessionId, name = '') {
     quittiereSelbst(db, a, {
       status: EMPFAENGER_WEG,
       zustand: 'cancelled',
-      notiz: `Empfänger ${name || a.an || sessionId.slice(0, 8)} ist beendet, der Auftrag wurde nie angenommen`,
+      notiz: `Empfänger ${name || a.an || sessionId.slice(0, 8)} ist beendet, der Auftrag wurde ${
+        'submitted' === a.zustand ? 'nie angenommen' : 'angenommen, aber nicht abgeschlossen'}`,
     });
   }
   return betroffen.map((a) => a.auftrag_id);
 }
+
+/**
+ * Um wie viel laenger ein ANGENOMMENER Auftrag liegen darf.
+ *
+ * Wer mit 202 quittiert hat, arbeitet daran - die einfache Frist gilt nur fuer
+ * Unangenommenes. Ganz ohne Grenze bliebe der Auftrag einer verschwundenen
+ * Instanz aber fuer immer stehen, bei der Vorgabe sind es so 7 Tage ohne
+ * Rueckmeldung.
+ */
+export const FAKTOR_ANGENOMMEN = 7;
 
 /**
  * Der Kehrbesen: alles, was zu lange offen liegt, verfaellt.
@@ -145,16 +156,17 @@ export function pachtEndet(db, sessionId, name = '') {
  */
 export function verfallen(db, stunden = einstellung('verfall_stunden')) {
   if (!stunden || stunden <= 0) return [];
-  const grenze = new Date(Date.now() - stunden * 3600_000).toISOString();
-  const betroffen = offeneAelterAls(db, grenze);
-  for (const a of betroffen) {
-    quittiereSelbst(db, a, {
-      status: VERFALLEN,
-      zustand: 'expired',
-      notiz: `verfallen - lag länger als ${stunden} h offen`,
-    });
+  const vor = (h) => new Date(Date.now() - h * 3600_000).toISOString();
+  const lang = stunden * FAKTOR_ANGENOMMEN;
+  const gruppen = [
+    [offeneAelterAls(db, vor(stunden), ['submitted']), `verfallen - lag länger als ${stunden} h offen`],
+    [offeneAelterAls(db, vor(lang), ['working', 'input_required']),
+      `verfallen - angenommen, aber seit über ${lang} h ohne Rückmeldung`],
+  ];
+  for (const [betroffen, notiz] of gruppen) {
+    for (const a of betroffen) quittiereSelbst(db, a, { status: VERFALLEN, zustand: 'expired', notiz });
   }
-  return betroffen.map((a) => a.auftrag_id);
+  return gruppen.flatMap(([betroffen]) => betroffen.map((a) => a.auftrag_id));
 }
 
 /**

@@ -22,11 +22,13 @@ node $OP/operator.mjs stop Patrick      # beenden, fragt vorher nach
 node $OP/operator.mjs stop Patrick --force   # ohne Rueckfrage
 node $OP/operator.mjs names             # vergebene Namen
 node $OP/operator.mjs motif [name]      # Namensmotive anzeigen oder umschalten
-node $OP/operator.mjs reset-names       # beendete Sitzungen aufräumen
+node $OP/operator.mjs reset-names       # beendete Sitzungen aufräumen (--force, wenn keine läuft)
 node $OP/operator.mjs become-operator   # diese Sitzung auf "Operator" umbenennen
 
 node $OP/update.mjs --check             # installierte Claude-Version
 node $OP/update.mjs SENZA --method npm  # Claude auf einem anderen Rechner aktualisieren
+
+node $OP/meldung.mjs "Titel" "Text"     # Meldung aufs Handy, siehe unten
 
 node $OP/starte.mjs                     # neue Instanz mit Namen im Tab-Titel
 node $OP/starte.mjs Klara               # bestimmter Name
@@ -49,7 +51,9 @@ node $OP/starte.mjs -- --resume         # alles nach -- geht an claude durch
 ```
 
 Ein `-` beim Modell heißt, dass die Sitzung noch keinen Modellaufruf hatte - dann steht
-auch beim Kontext nichts. Die Kurzform kommt aus der Modell-ID im Transkript
+auch beim Kontext nichts. **Status `waiting` heißt: die Sitzung steht, bis jemand eingreift** -
+sie wartet auf eine Freigabe oder eine Eingabe. Solche Zeilen stehen oben, der Grund steht unter
+der Tabelle. Die Kurzform kommt aus der Modell-ID im Transkript
 (`claude-haiku-4-5-20251001` wird zu `Haiku 4.5`). Läuft eine Sitzung im 1M-Fenster, steht
 `Opus 5 1M` - das erklärt, wie ein Kontext überhaupt 600k erreichen kann.
 
@@ -219,7 +223,15 @@ Namen an laufenden Instanzen hingen.
 dasselbe wie bei "nichts läuft", nämlich ein leeres Array. Wer daraus Einträge entfernt,
 nimmt im Fehlerfall allen laufenden Instanzen den Namen - deshalb wird nur aufgeräumt, wenn
 die Abfrage tatsächlich Instanzen gemeldet hat, und sonst gar nicht.
-`reset-names` bleibt daneben als Handgriff bestehen, wenn die Liste einfach sauber sein soll.
+`reset-names` bleibt daneben als Handgriff bestehen, wenn die Liste einfach sauber sein soll. Es
+folgt derselben Regel: bei unsicherer Liste wird nichts gelöscht, und läuft nachweislich nichts,
+nur mit `--force`. Mit dem Namen gehen auch die offenen Aufträge der Sitzung zurück.
+
+**Vergeben wird ein Name nur in `whoami.mjs`.** `status` liest nur. Bis zum 30.12.2026 schrieb
+jeder Takt die Tabelle zurück, und ein gleichzeitig startendes Fenster verlor seinen Namen. Eine
+Sitzung ohne Eintrag erscheint mit der Kurzform ihrer Session-ID. Ein neuer Name ist zehn
+Minuten vor dem Aufräumen geschützt (`namen-frisch.json`), weil die Sitzung in der Instanzliste
+noch fehlen kann.
 
 Geprüft wird das von `vergabe.test.mjs` (`node --test "skills/operator/*.test.mjs"` - ein
 **Verzeichnis** als Argument scheitert unter Node 24.18.0 auf Windows mit "Cannot find
@@ -259,6 +271,10 @@ und zeigt die Ausgabe in einer **eigenen Zeile über den eingebauten Badges** - 
 Die Zeile zeigt `Name · Ordner · Modell · Prozent Kontext`, der Prozentwert ab 70 gelb und ab
 90 rot. Der Name kommt über `session_id` aus `namen.json`, also aus derselben Quelle wie die
 Operator-Tabelle. Fehlt dort ein Eintrag, greift `session_name` als Rückfall.
+
+Nebenbei legt sie die Nutzungsgrenzen des Kontos (`rate_limits`) in `limits.json` neben
+`namen.json` ab, nur bei Änderung. Claude Code gibt sie ausschließlich an die Statuszeile, und nur
+bei einem Abo nach der ersten Antwort. `status --json` liefert sie als `limits`.
 
 Wichtig für Michaels Aufbau: Der Pfad steht mit **Schrägstrichen** und `~` in der Config.
 Unter Windows führt Claude Code das Kommando über Git Bash aus, und dort verschluckt ein
@@ -392,7 +408,13 @@ Sitzung darin wäre auf dem Bildschirm auch nicht mehr zu sehen:
 | System | Weg |
 |---|---|
 | Windows | geplante Aufgabe mit `/IT` im angemeldeten Benutzerkontext. `schtasks` hält einen festen Befehl, die Kennung wechselt - deshalb liegen die Parameter in `neustart-auftrag.json`, die Antwort in `neustart-ergebnis.json`. |
-| Linux/macOS | `DISPLAY` und `XAUTHORITY` aus der Prozessliste über `xUmgebung()` aus `shot.mjs` - eine Quelle für beide Nutzer, keine Kopie. |
+| Linux | `DISPLAY` und `XAUTHORITY` aus der Prozessliste über `xUmgebung()` aus `shot.mjs` - eine Quelle für beide Nutzer, keine Kopie. |
+| macOS | `neustart.command` im Datenverzeichnis, geöffnet mit `open -a Terminal`. Auf einem Mac ungeprüft. |
+
+**Erst prüfen, dann beenden** (seit dem 30.12.2026): Gespräch, Windows-Aufgabe, Desktop und
+Terminalprogramm werden geprüft, bevor die Sitzung beendet wird. Vorher war sie weg und kein
+Fenster da. Geht das Fenster danach trotzdem nicht auf, nennt die Meldung den Befehl zum
+Fortsetzen. `restart <Name>` sucht den Namen aus `namen.json`, nicht den Sitzungstitel.
 
 Am 14.08.2026 von RAINBOW aus gegen senza belegt, der Prozess dort:
 
@@ -531,7 +553,17 @@ bei der nächsten Layoutänderung - deshalb liefert `--json` dieselben Daten roh
 `rechner`, `zeit`, `anzahl` und `instanzen[]`, je Instanz alle Felder aus `sammle()`
 (`name`, `status`, `pid`, `sessionId`, `selbst`, `laufzeit`, `gespraech`, `fortgesetzt`,
 `pfad`, `post`, `kontext`, `tokens`, `modell`, `letztesTool`, `letzteZeit`, `aufgabe`,
-`aufrufe`, `nachCompact`, `cwd`). `status <Name> --json` filtert auf eine Instanz.
+`aufrufe`, `nachCompact`, `cwd`, `wartetAuf`). `status <Name> --json` filtert auf eine Instanz.
+
+- `wartetAuf`: wörtlich `waitingFor` von Claude Code (`permission prompt`, `input needed` ...),
+  sonst `null`.
+- `unvollstaendig: true` samt `fehler`: die Instanzliste ließ sich nicht sicher ermitteln. Eine
+  leere Liste ohne das Feld heißt, dass wirklich nichts läuft.
+- `limits`: `null` oder `fuenfStunden`, `fuenfStundenBis`, `siebenTage`, `siebenTageBis` (Prozent
+  und Unix-Sekunden) sowie `stand`. Ein abgelaufenes Fenster ist `null`.
+
+Mit `--mesh` stehen `limits`, `unvollstaendig` und `fehler` je Rechner. Einem Rechner mit älterer
+Fassung fehlen die Felder.
 
 **Mit `watch` wird daraus NDJSON** - eine Zeile je Takt, kompakt, ohne Farben. Das ist für
 die geplante Agenten-TUI gedacht und der eigentliche Grund für das Feature: ein langlebiger
@@ -582,6 +614,28 @@ Kompaktieren zu bringen - kein CLI-Flag, kein Hook, keine API. Kompaktierung wir
 `/compact` in der Sitzung selbst oder durch Claude Codes eigene Heuristik ausgelöst. Der
 Operator kann deshalb nur **melden**, wer nah an der Grenze ist (Spalte Kontext färbt sich ab
 600k gelb, ab 800k rot, plus Hinweiszeile). Getippt werden muss `/compact` dort.
+
+## Meldung aufs Handy: `meldung.mjs`
+
+`chatterdome notify "Titel" "Text"` schickt eine Meldung an einen Dienst nach Art von ntfy (POST,
+Titel als Kopfzeile). **Aus, solange nichts eingestellt ist.** Die Adresse steht in
+`~/.chatterdome/meldung.json` und wird nirgends ausgegeben, sie ist der Zugang:
+
+```json
+{"url": "https://<server>/<thema>"}
+```
+
+Damit sich eine Sitzung selbst meldet, wenn sie feststeckt, gehört `--hook` von Hand in
+`settings.json`:
+
+```json
+"Notification": [{ "matcher": "permission_prompt|elicitation_dialog|elicitation_url_dialog",
+  "hooks": [{ "type": "command", "command": "node ~/.claude/skills/operator/meldung.mjs --hook", "timeout": 10 }] }],
+"StopFailure": [{ "hooks": [{ "type": "command", "command": "node ~/.claude/skills/operator/meldung.mjs --hook", "timeout": 10 }] }]
+```
+
+Hinaus gehen nur Agentenname, Rechner und eine feste Kategorie, nie Prompt, Befehl, Pfad oder
+Antwort. Dieselbe Sitzung meldet sich höchstens einmal je Minute, Fehler bleiben still.
 
 ## Verwaiste Shell-Prozesse einer Instanz finden (21.09.2026)
 

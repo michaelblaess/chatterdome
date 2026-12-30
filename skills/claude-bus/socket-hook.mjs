@@ -8,8 +8,10 @@
 // ausgefallen, wenn sie am noetigsten ist.
 //
 // Claude Code exportiert CLAUDE_CODE_MESSAGING_SOCKET, bevor irgendein Hook
-// laeuft, SessionStart eingeschlossen. Auf nativem Windows gibt es die Variable
-// nicht - dort endet dieses Skript still, und der Bus bleibt beim Stop-Hook.
+// laeuft, SessionStart eingeschlossen. Unter Windows (ab 2.1.234) steht dort der
+// Pfad einer Named Pipe. Fehlt die Variable, ist die Funktion abgeschaltet oder
+// Claude Code zu alt - dann endet dieses Skript still, und der Bus bleibt beim
+// Stop-Hook.
 //
 // Ausgabe: KEINE. Der Hook ist reine Buchfuehrung und darf den Sitzungsstart
 // nicht mit Text zumuellen. Jeder Fehler endet still mit Code 0, damit eine
@@ -34,31 +36,31 @@ function datenVerzeichnis() {
 /**
  * Entfernt Eintraege beendeter Sitzungen.
  *
- * Bewusst NUR hier und nicht bei jeder Zustellung: die Instanzliste kostet den
- * Aufruf von "claude agents --json" und damit knapp eine Sekunde. Beim
- * Sitzungsstart faellt das nicht auf, in einem Zustellweg schon.
+ * Bewusst NUR hier und nicht bei jeder Zustellung: im Rueckfall kostet die
+ * Instanzliste den Aufruf von "claude agents --json" und damit knapp eine
+ * Sekunde. Beim Sitzungsstart faellt das nicht auf, in einem Zustellweg schon.
  *
  * Ein dynamisches import(), damit der haeufige Fall ohne Socket dieses Modul
  * gar nicht erst laedt.
  */
 async function aufraeumen(datenDir) {
   try {
-    const { ladeInstanzen } = await import(new URL('../operator/instanzen.mjs', import.meta.url).href);
-    const laufende = ladeInstanzen({ timeout: 5000 });
-    raeumeSockets(datenDir, laufende.map((i) => i.sessionId));
+    const { ermittleInstanzen } = await import(new URL('../operator/instanzen.mjs', import.meta.url).href);
+    const { liste, sicher } = ermittleInstanzen({ timeout: 5000 });
+    if (sicher) raeumeSockets(datenDir, liste.map((i) => i.sessionId));
   } catch { /* Aufraeumen ist Kuer, Eintragen ist Pflicht */ }
 }
 
 const sessionId = process.env.CLAUDE_CODE_SESSION_ID;
 const socket = process.env.CLAUDE_CODE_MESSAGING_SOCKET;
 // Der Token beglaubigt eine von aussen eingespeiste Nachricht als "eigenes
-// Kind". Fehlt er, gilt sie als unbeglaubigt und wird in einer Sitzung mit
-// uebersprungenen Rueckfragen zur Freigabe zurueckgehalten - Anthropics Doku,
-// Abschnitt "own-child messages". Auf Linux rettet dort die Pruefung ueber
-// den Prozessbaum, unter Windows gibt es die nicht.
+// Kind" - Anthropics Doku, Abschnitt "own-child messages". Unter Windows ist er
+// Pflicht, eine Verbindung ohne ihn wird verworfen. Auf Linux und macOS prueft
+// Claude Code ersatzweise ueber den Prozessbaum. Gelingt auch das nicht, haelt
+// eine Sitzung mit uebersprungenen Rueckfragen die Nachricht zur Freigabe zurueck.
 const token = process.env.CLAUDE_CODE_MESSAGING_TOKEN || '';
 
-// Kein Socket heisst: natives Windows, oder das Feature ist noch nicht scharf.
+// Kein Socket heisst: abgeschaltet, zu alte Version oder noch nicht scharf.
 // Beides ist normal und keine Meldung wert.
 if (sessionId && socket) {
   try {

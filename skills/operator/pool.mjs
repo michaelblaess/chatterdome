@@ -17,6 +17,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { homedir, hostname } from 'node:os';
+import { leseJson, schreibeAtomar } from '../claude-bus/ablage.mjs';
 
 const DATEI = join(dirname(fileURLToPath(import.meta.url)), 'namenspool.json');
 const LOKAL = join(dirname(fileURLToPath(import.meta.url)), 'namenspool.local.json');
@@ -102,17 +103,17 @@ export function rechnername() {
   return (process.env.COMPUTERNAME || hostname().split('.')[0]).toUpperCase();
 }
 
+/** Wo die Namenstabelle dieses Rechners liegt. */
+export function namenDatei() {
+  return join(homedir(), '.claude', 'bus', rechnername(), 'namen.json');
+}
+
 /**
  * Die Zuordnung Session-ID zu Name. Nur lesend - vergeben wird ausschliesslich
  * im SessionStart-Hook, damit nicht mehrere Stellen gleichzeitig schreiben.
  */
 export function ladeNamen() {
-  try {
-    const datei = join(homedir(), '.claude', 'bus', rechnername(), 'namen.json');
-    return JSON.parse(readFileSync(datei, 'utf8'));
-  } catch {
-    return {};
-  }
+  return leseJson(namenDatei());
 }
 
 /**
@@ -158,4 +159,28 @@ export function setzeMotiv(schluessel) {
   lokal.aktiv = schluessel;
   writeFileSync(LOKAL, JSON.stringify(lokal, null, 2) + '\n', 'utf8');
   return { schluessel, motiv: d.pools[schluessel].motiv || schluessel, namen: d.pools[schluessel].namen };
+}
+
+/** So lange gilt ein neuer Name als vergeben, auch wenn die Sitzung noch nirgends steht. */
+const FRISCH_MS = 10 * 60 * 1000;
+
+const frischDatei = () => join(dirname(namenDatei()), 'namen-frisch.json');
+
+/**
+ * Sitzungen, die ihren Namen gerade erst bekommen haben.
+ *
+ * Eine startende Sitzung kann in der Instanzliste noch fehlen. Ohne diese
+ * Schonfrist nimmt ihr das naechste startende Fenster den Namen wieder weg.
+ *
+ * @returns {Set<string>} Session-IDs.
+ */
+export function frischeSitzungen(jetzt = Date.now()) {
+  return new Set(Object.entries(leseJson(frischDatei()))
+    .filter(([, ts]) => jetzt - ts < FRISCH_MS).map(([sid]) => sid));
+}
+
+/** Vermerkt eine Namensvergabe. Nur unter der Sperre von namen.json aufrufen. */
+export function merkeFrisch(sessionId, jetzt = Date.now()) {
+  const bleiben = Object.entries(leseJson(frischDatei())).filter(([, ts]) => jetzt - ts < FRISCH_MS);
+  schreibeAtomar(frischDatei(), JSON.stringify(Object.fromEntries([...bleiben, [sessionId, jetzt]])));
 }

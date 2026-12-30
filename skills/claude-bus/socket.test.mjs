@@ -6,9 +6,8 @@
 // sie an \n trennen kann.
 //
 // Auf Windows gibt es keine Unix-SOCKETS - die betroffenen Tests werden dort
-// uebersprungen statt zu scheitern. Der Kanal selbst ist dort inzwischen
-// erreichbar, nur eben als Named Pipe, und die laesst sich in einem Test nicht
-// so billig aufsetzen wie ein Socket im Temp-Verzeichnis.
+// uebersprungen statt zu scheitern. Der Weg ueber die Named Pipe hat eigene
+// Tests am Ende.
 
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
@@ -18,7 +17,7 @@ import { join } from 'node:path';
 import { createServer } from 'node:net';
 
 import {
-  sockelFaehig, ladeSockets, merkeSocket, raeumeSockets, eintrag, SCHONFRIST_MS,
+  ladeSockets, merkeSocket, raeumeSockets, eintrag, SCHONFRIST_MS,
   nutzlast, schreibeInSocket, sofortZustellen,
 } from './socket.mjs';
 
@@ -124,12 +123,12 @@ describe('Socket-Tabelle', () => {
 });
 
 describe('Zustellung', () => {
-  test('der Weg ist auf jeder Plattform grundsaetzlich offen', () => {
-    // Bis zum 20.08.2026 stand hier die Plattformgrenze. Sie gilt nicht mehr:
-    // mit CLAUDE_CODE_HARBOR_KITE bindet Claude Code auch unter Windows einen
-    // Kanal, dort eine Named Pipe. Ob eine BESTIMMTE Sitzung erreichbar ist,
-    // entscheidet ihr Eintrag in sockets.json, nicht das Betriebssystem.
-    assert.equal(sockelFaehig(), true);
+  test('unter Windows ohne Token gilt nichts als zugestellt', async () => {
+    // Claude Code verwirft dort eine Verbindung ohne Auth-Zeile, das Schreiben
+    // gelingt aber. Der Pfad existiert absichtlich nicht: schon der Versuch
+    // soll unterbleiben.
+    const grund = await schreibeInSocket('/gibt/es/nicht', 'text', '', 'win32');
+    assert.match(grund, /Token/);
   });
 
   test('ein unbekannter Pfad ist ein Grund, kein Absturz', async () => {
@@ -281,5 +280,40 @@ describe('Beglaubigung', () => {
       server.close();
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('Named Pipe', { skip: !WINDOWS }, () => {
+  /** Eine echte Pipe, die mitschreibt, was ankommt. */
+  async function pipe(t) {
+    const pfad = `\\\\.\\pipe\\bus-test-${process.pid}-${Math.random().toString(16).slice(2)}`;
+    const stand = { pfad, text: '' };
+    const server = createServer((c) => { c.on('data', (d) => { stand.text += d; }); c.on('error', () => {}); });
+    await new Promise((f) => server.listen(pfad, f));
+    t.after(() => server.close());
+    return stand;
+  }
+
+  test('mit Token kommen Nachweis und Nachricht an', async (t) => {
+    const p = await pipe(t);
+    const dir = tempDir();
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    merkeSocket(dir, 'sid', p.pfad, 'geheim');
+    const e = await sofortZustellen({ datenDir: dir, sessionId: 'sid', text: 'los', modus: 'auto' });
+    assert.deepEqual(e, { zugestellt: true, grund: '' });
+    await new Promise((f) => setTimeout(f, 120));
+    const [auth, nachricht] = p.text.split('\n');
+    assert.deepEqual(JSON.parse(auth), { type: 'auth', token: 'geheim' });
+    assert.equal(JSON.parse(nachricht).message.content, 'los');
+  });
+
+  test('ohne Token wird nicht zugestellt, obwohl die Pipe offen ist', async (t) => {
+    const p = await pipe(t);
+    const dir = tempDir();
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    merkeSocket(dir, 'sid', p.pfad);
+    const e = await sofortZustellen({ datenDir: dir, sessionId: 'sid', text: 'los', modus: 'auto' });
+    assert.equal(e.zugestellt, false);
+    assert.equal(p.text, '');
   });
 });

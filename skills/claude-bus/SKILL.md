@@ -93,7 +93,16 @@ node $BUS send Marga "..." --rolle   # an die ROLLE: wer immer den Namen traegt
 - Über Rechnergrenzen kann der Absender den Namen nicht auflösen - die Namenstabelle liegt beim
   Empfänger. Deshalb holt `receive` die Bindung beim Eintreffen nach (`bindung: 'offen'`).
   Ein ausdrücklicher Rollenauftrag (`bindung: 'rolle'`) wird dabei NICHT festgenagelt.
-- Der Rundruf (`send all`) ist immer eine Rolle.
+- **Ist die Sitzung hinter dem Namen beendet, sagt `send` ebenfalls ab** (seit dem 30.12.2026,
+  beim Empfang von einem anderen Rechner genauso). Vorher kam "Gesendet", und den Auftrag sah
+  niemand. Abgesagt wird nur, wenn die Instanzliste sicher ermittelt ist - im Zweifel geht der
+  Auftrag hinaus.
+- Der Rundruf (`send all`) wird zu **einem Auftrag je laufender Sitzung** dieses Rechners. Als
+  eine einzige Zeile an "alle" nahm die erste Quittung ihn allen anderen weg. Nur wenn sich
+  nicht feststellen lässt, wer läuft, bleibt es bei der einen Rollenzeile.
+- Das Ziel eines eingehenden Auftrags heißt immer so, wie der Empfängerrechner sich selbst
+  nennt. Ein abweichender ssh-Name verdeckte ihn sonst. `von_host` bleibt unberührt, darüber
+  findet die Quittung zurück.
 
 **Und das Postfach gehört zur Pacht.** Wird ein Name freigegeben, weil die Sitzung beendet ist,
 gehen seine offenen personengebundenen Aufträge im selben Zug auf `cancelled` mit Quittung
@@ -120,8 +129,12 @@ Die Fenstererkennung selbst steht im Skill `operator`.
 ## Verfall - konfigurierbar, Vorgabe 24 Stunden
 
 Der Kehrbesen für alles, was die Bindung nicht fängt: Rollenaufträge, Aufträge von fremden
-Rechnern und den Altbestand ohne Bindung. Ein offener Auftrag, der länger als die Frist liegt,
-geht auf `expired` mit Quittung **408**.
+Rechnern und den Altbestand ohne Bindung. Ein Auftrag, der länger als die Frist auf `submitted`
+liegt, geht auf `expired` mit Quittung **408**. Gezählt wird ab der letzten Änderung.
+
+Ein **angenommener** Auftrag (`202`) verfällt erst nach der siebenfachen Frist ohne
+Rückmeldung, bei der Vorgabe also nach 7 Tagen. Vorher galt die einfache Frist auch für ihn,
+und er verfiel mitten in der Arbeit.
 
 ```bash
 node $BUS config                      # Werte samt Herkunft (Umgebung/Datei/Vorgabe)
@@ -223,9 +236,10 @@ dazu - `CREATE TABLE IF NOT EXISTS` lässt eine vorhandene Tabelle unangetastet,
 Rechner, der den Bus schon benutzt hat, fehlte die Spalte sonst still.
 
 **Übergangsphase:** `send` und `ack` schreiben zusätzlich weiter in die alten JSONL-Dateien,
-gelesen wird ausschliesslich aus der Datenbank. Der Import der Altbestände läuft bei jedem
-Start mit und ist idempotent (geprüft: zweimal `doctor` hintereinander ändert die Zahlen
-nicht). Erst wenn die Umstellung auf allen Rechnern steht, fällt das JSONL-Schreiben weg und
+gelesen wird ausschliesslich aus der Datenbank. Der Import der Altbestände läuft **einmal je
+Datenbank** in einer Transaktion, vermerkt in `PRAGMA user_version`. Scheitert er, versucht es
+der nächste Start erneut. Bis zum 30.12.2026 lief er bei jedem Start und konnte einen
+gleichzeitig abgelegten Auftrag doppelt und ohne Bindung eintragen. Erst wenn die Umstellung auf allen Rechnern steht, fällt das JSONL-Schreiben weg und
 die Altdateien wandern nach `archiv/` - **gelöscht wird nichts**.
 
 ## Quittungen mit HTTP-Statuscodes
@@ -459,7 +473,13 @@ ohne Nachricht keinen Kontext aus. Gemessen auf RAINBOW über 20 Läufe:
 | mit wartender Nachricht | 407 |
 
 Möglich durch den zweistufigen Aufbau: In bash wird nur geprüft, ob `messages.jsonl` jünger
-ist als der eigene Lesezeiger (`[ "$msgs" -nt "$cursor" ]`). Node startet erst danach.
+ist als `cursor-<sid>.txt` (`[ "$msgs" -nt "$cursor" ]`). Node startet erst danach. Der
+Lesezeiger selbst steht in der Datenbank, die Datei ist nur eine Zeitmarke. `read` und ein
+`pending` ohne Treffer setzen sie auf den Stand von `messages.jsonl` **vor** dem Lesen, nie auf
+die aktuelle Zeit - sonst verdeckte sie eine Nachricht, die währenddessen eintrifft.
+
+`pending --hook` gibt fertiges Hook-JSON aus. Ein Anführungszeichen im Thema oder Namen kostet
+damit nicht mehr den ganzen Hinweis.
 
 **Zugestellt wird nur ein Hinweis, nicht der Volltext.** Alles, was in den Kontext geht, wird
 bei jedem weiteren Modellaufruf erneut mitgelesen. Der Hinweis ist rund 100 Zeichen lang, der
@@ -529,7 +549,7 @@ mit 2.1.272 auf RAINBOW.
 | `stop-hook` | Immer der bisherige Weg. |
 
 ```bash
-chatterdome bus config zustellung socket
+chatterdome config zustellung socket
 # oder pro Rechner ohne Datei:
 CLAUDE_BUS_ZUSTELLUNG=stop-hook chatterdome send Marga "..."
 ```
@@ -585,7 +605,7 @@ Wer das enger haben will, setzt `hold` und bestätigt jede Nachricht von Hand.
 
 ### Das Protokoll
 
-Steht nicht in Anthropics Doku, wohl aber in der Info-Zeile, die Claude Code beim Binden
+Die Nachrichtenzeile stammt aus der Info-Zeile, die Claude Code beim Binden
 selbst ausgibt (am 09.08.2026 mit `strings` aus dem Binary geholt). Zeilenweises JSON:
 
 ```json
@@ -680,6 +700,10 @@ diese Prüfung nicht. Michaels Sitzungen laufen im Bypass-Modus - eine Nachricht
 wird dort also **zurückgehalten**, nicht zugestellt. Genau daran ist der erste Versuch am
 20.08. gescheitert, und zwar lautlos: die Verbindung kam zustande, das Schreiben meldete
 keinen Fehler, im Transkript der Zielsitzung stand nichts.
+
+Die Doku ist inzwischen eindeutig: unter nativem Windows ist die Auth-Zeile **Pflicht**, eine
+Verbindung ohne sie wird geschlossen und verworfen. Ohne hinterlegten Token meldet der Bus dort
+deshalb nicht mehr "zugestellt", sondern überlässt den Auftrag dem Stop-Hook.
 
 `socket-hook.mjs` legt den Token deshalb neben dem Pfad ab. Die Tabelle trägt seitdem
 `{ pfad, token }` statt einer blossen Zeichenkette, `eintrag()` liest beide Formen - sonst
@@ -866,21 +890,18 @@ seinen Adressaten. Den Rückweg der Quittung hält `von_host` fest.
   CLI-Unterbefehle `uebernehmen` und `auftraege` (ein `ä` bräche die Kommandozeile), die
   SQL-Spalte `geaendert` in `speicher.mjs` und die Testnamen. Vor so einem Durchgang prüfen,
   ob ein Test auf den Wortlaut matcht - `bus.test.mjs` hing an `/traegt gerade niemand/`.
-- **Ein grüner Testlauf unter Windows beweist für `socket.mjs` nichts.** Die vier
-  Socket-Tests hängen an `sockelFaehig()` und werden dort übersprungen: lokal 52 Tests,
-  auf den Linux-Läufern der CI 56. Genau darin ist mir am 14.08.2026 eine zweite
+- **Ein grüner Testlauf unter Windows beweist für den Unix-Socket nichts.** Die Tests dafür
+  werden dort übersprungen, umgekehrt laufen die der Named Pipe nur unter Windows. Genau darin ist mir am 14.08.2026 eine zweite
   Wortlaut-Kopplung durchgerutscht (`socket.test.mjs` prüfte `/laeuft nicht mehr/`) - lokal
   grün, CI rot. **Wer `socket.mjs` anfasst, lässt die Tests auf einem Linux-Rechner laufen**,
   etwa `ssh senza 'cd ~/repos/chatterdome && node --test "skills/**/*.test.mjs"'`. Das
-  ist schneller als eine CI-Runde und zeigt dieselben 56 Tests.
+  ist schneller als eine CI-Runde.
 - **`send all` bleibt auf dem eigenen Rechner.** Der Rundruf setzt `zielHost = rechner()`
-  (`bus.mjs`, "Der Rundruf bleibt bewusst lokal") - eine stille Ausweitung auf alle Rechner
+  (`bus.mjs`, "Der Rundruf bleibt bewusst lokal") und legt je laufender Sitzung einen Auftrag ab.
+  Läuft sonst niemand, endet er mit Exit 1. Eine stille Ausweitung auf alle Rechner
   wäre eine eigene Entscheidung und keine Nebenwirkung. Wer wirklich alle erreichen will,
   schickt **je Agent einen eigenen Auftrag** mit dessen `--host`. Genau das macht der
-  Rundruf-Dialog der Oberfläche seit dem 02.08.2026, und er ist damit nicht nur richtig,
-  sondern besser: eigene Kennung, eigener Verlaufseintrag und eigene Quittung je Agent.
-  Wer stattdessen `send all` nimmt, wiederholt den Fehler vom Vortag - die Aufträge lägen
-  auf dem Absenderrechner, und die Empfänger sähen nie etwas.
+  Rundruf-Dialog der Oberfläche seit dem 02.08.2026.
 - **Umlaute überstehen den Bus unbeschädigt** - lokal wie über ssh. Gemessen am 02.08.2026
   mit `äöüÄÖÜß` in Auftragstext und Nutzlast, in beiden Richtungen identisch zurück. Die
   Ersatzschreibung in älteren Auftragstexten war reine Nachlässigkeit beim Formulieren und
@@ -898,20 +919,21 @@ seinen Adressaten. Den Rückweg der Quittung hält `von_host` fest.
 - **Flags mit Wert beim Zerlegen der Argumente mitüberspringen.** `--topic auftrag` -
   wer nur `--*` filtert, bekommt `auftrag` in den Nachrichtentext (beim ersten Test genau so
   passiert).
-- **Keine Anführungszeichen im Hook-Text.** Die JSON-Ausgabe wird per `printf` gebaut, weil
-  `jq` nicht auf allen Rechnern vorhanden ist. Ein einzelnes `"` zerlegt sie. Der Hook prüft
-  das zusätzlich ab.
+- **Hook-JSON nie in der Shell zusammensetzen.** Ein einzelnes `"` zerlegt es. Dafür gibt es
+  `pending --hook`.
 - **`send <Name>` bricht ab, wenn den Namen gerade niemand trägt.** Das ist Absicht und kein
   Fehler: ein Auftrag an einen unbesetzten Namen bleibt liegen, bis irgendwann jemand diesen
   Namen aus dem Pool bekommt - und trifft dann den Falschen. Wer wirklich die Rolle meint,
   schreibt `--rolle` dazu.
-- **Ein Test darf nicht gegen den echten Bus laufen.** `CLAUDE_BUS_DIR` auf ein
-  Wegwerf-Verzeichnis setzen (siehe `bus.test.mjs`), sonst hängt das Ergebnis daran, wer den
+- **Ein Test darf nicht gegen den echten Bus laufen.** `CLAUDE_BUS_DIR`, `HOME` und
+  `USERPROFILE` auf ein Wegwerf-Verzeichnis setzen (siehe `bus.test.mjs`), und als Zielrechner
+  nie einen echten Namen nehmen: `send Petra@SENZA` ging im Test wirklich per ssh hinaus. Sonst hängt das Ergebnis daran, wer den
   Test gerade startet, und der Verfall greift mitten in die Prüfung.
 - **Keine Zustellgarantie.** Wer nicht liest, verpasst. Der Lesezeiger wird auch dann
   weitergesetzt, wenn nichts für die Sitzung dabei war.
-- **Keine Sperren.** Gleichzeitiges Anhängen zweier Instanzen ist praktisch, aber nicht
-  formal atomar. `read` überspringt unlesbare Zeilen, statt abzubrechen.
+- **Gemeinsame JSON-Dateien nur über `ablage.mjs`.** `namen.json`, `sockets.json` und Verwandte
+  werden unter einer Sperre gelesen, geändert und atomar ersetzt. Mit `writeFileSync` sah ein
+  Leser zwischendurch eine leere Datei, und Einträge gingen verloren.
 
 ## Verwandt
 

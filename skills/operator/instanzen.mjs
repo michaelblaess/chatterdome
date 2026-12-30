@@ -9,6 +9,8 @@ import { execFileSync } from 'node:child_process';
 import { readdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { schlafe } from '../claude-bus/ablage.mjs';
+import { istFremd, laeuft } from './prozess.mjs';
 
 const SESSIONS = join(homedir(), '.claude', 'sessions');
 
@@ -25,8 +27,10 @@ const SESSIONS = join(homedir(), '.claude', 'sessions');
  * ist. Deshalb: bei jedem Zweifel null zurueckgeben, damit der Aufrufer den
  * CLI-Weg nimmt, statt eine falsche Liste zu liefern.
  *
- * @returns {Array|null}
- * Liste der lebenden Instanzen, oder null wenn das Verzeichnis nicht taugt.
+ * @returns {{liste: Array, unklar: number}|null}
+ * Die lebenden Instanzen und die Zahl der Dateien, die zu einem lebenden
+ * Prozess gehoeren, aber nicht lesbar waren. null, wenn das Verzeichnis nicht
+ * taugt.
  */
 function ausSessionsVerzeichnis() {
   let dateien;
@@ -38,28 +42,35 @@ function ausSessionsVerzeichnis() {
   }
 
   const liste = [];
+  let unklar = 0;
   for (const datei of dateien) {
-    let e;
-    try {
-      e = JSON.parse(readFileSync(join(SESSIONS, datei), 'utf8'));
-    } catch {
-      continue; // halb geschriebene oder kaputte Datei ueberspringen
+    const e = liesEintrag(join(SESSIONS, datei));
+    if (!e || !e.pid || !e.sessionId) {
+      // Der Dateiname ist die PID. Lebt sie, fehlt hier eine echte Sitzung.
+      if (undefined === e && laeuft(datei.slice(0, -5))) unklar += 1;
+      continue;
     }
-    if (!e || !e.pid || !e.sessionId) continue;
 
     // Die Datei wird bei Statuswechseln geschrieben, nicht per Herzschlag -
     // ein Eintrag kann also einen laengst beendeten Prozess beschreiben.
-    // Signal 0 stellt nichts zu, es prueft nur die Existenz. EPERM bedeutet
-    // "lebt, gehoert aber jemand anderem" und zaehlt deshalb als lebend.
-    try {
-      process.kill(e.pid, 0);
-    } catch (err) {
-      if (err.code !== 'EPERM') continue;
-    }
+    if (!laeuft(e.pid) || istFremd(e)) continue;
 
     liste.push(e);
   }
-  return liste;
+  return { liste, unklar };
+}
+
+/** Liest eine Sitzungsdatei. undefined heisst: es gibt sie, sie ist aber nicht lesbar. */
+function liesEintrag(pfad) {
+  for (let versuch = 0; versuch < 3; versuch++) {
+    try {
+      return JSON.parse(readFileSync(pfad, 'utf8'));
+    } catch (fehler) {
+      if (fehler.code === 'ENOENT') return null; // gerade beendet
+      schlafe(10); // Claude Code schreibt sie womoeglich in diesem Moment
+    }
+  }
+  return undefined;
 }
 
 /**
@@ -110,13 +121,41 @@ function ueberCli({ timeout }) {
       if (Array.isArray(liste)) return liste;
     } catch { /* naechsten Weg probieren */ }
   }
-  return [];
+  return null;
+}
+
+/**
+ * Ermittelt die laufenden Instanzen und sagt dazu, ob das Ergebnis verlaesslich ist.
+ *
+ * Der Unterschied zwischen "es laeuft nichts" und "die Abfrage ist gescheitert"
+ * ist genau der, an dem reset-names bis zum 30.12.2026 alle Namen geloescht und
+ * alle offenen Auftraege storniert hat. Wer aus einer fehlenden Sitzung etwas
+ * ABLEITET (absagen, loeschen, beenden), muss "sicher" pruefen.
+ *
+ * @param {{timeout?: number, jeProzess?: boolean}} [optionen]
+ * Siehe ladeInstanzen.
+ * @returns {{liste: Array, sicher: boolean, fehler: string}}
+ * fehler ist leer, wenn sicher true ist.
+ */
+export function ermittleInstanzen({ timeout = 20000, jeProzess = false } = {}) {
+  const direkt = process.env.OPERATOR_INSTANZEN_VIA_CLI ? null : ausSessionsVerzeichnis();
+  const roh = direkt ? direkt.liste : ueberCli({ timeout });
+  const liste = jeProzess ? (roh || []) : jeSitzungEinmal(roh || []);
+
+  let fehler = '';
+  if (!roh) fehler = 'Die Liste der laufenden Instanzen ließ sich nicht ermitteln.';
+  else if (direkt?.unklar) fehler = `${direkt.unklar} Sitzungsdatei(en) nicht lesbar.`;
+  // Wer aus einer Sitzung heraus fragt, laeuft selbst - dann ist "nichts" falsch.
+  else if (!liste.length && process.env.CLAUDE_CODE_SESSION_ID) {
+    fehler = 'Die Liste der laufenden Instanzen ist leer, obwohl diese Sitzung läuft.';
+  }
+  return { liste, sicher: !fehler, fehler };
 }
 
 /**
  * Liefert die laufenden Instanzen als Array. Bei jedem Problem ein leeres
- * Array - Aufrufer muessen den Unterschied zwischen "keine laufen" und
- * "Abfrage fehlgeschlagen" selbst behandeln, siehe Hinweis unten.
+ * Array - wer den Unterschied zwischen "keine laufen" und "Abfrage
+ * fehlgeschlagen" braucht, nimmt ermittleInstanzen.
  *
  * WICHTIG: Ein leeres Ergebnis ist KEIN Beweis, dass nichts laeuft. Wer daraus
  * Eintraege loescht, loescht im Fehlerfall alles. Vorher auf Laenge pruefen.
@@ -130,8 +169,5 @@ function ueberCli({ timeout }) {
  * jede Anzeige und jede Namensvergabe gilt die Vorgabe, siehe jeSitzungEinmal.
  */
 export function ladeInstanzen({ timeout = 20000, jeProzess = false } = {}) {
-  const roh = process.env.OPERATOR_INSTANZEN_VIA_CLI
-    ? ueberCli({ timeout })
-    : (ausSessionsVerzeichnis() ?? ueberCli({ timeout }));
-  return jeProzess ? roh : jeSitzungEinmal(roh);
+  return ermittleInstanzen({ timeout, jeProzess }).liste;
 }

@@ -10,14 +10,16 @@
 // Bei jedem Problem wird still mit Code 1 beendet - der Hook faellt dann
 // einfach aus, statt eine Sitzung mit Fehlermeldungen zu starten.
 
-import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
+import { mkdirSync } from 'node:fs';
 import { homedir, hostname } from 'node:os';
 import { join } from 'node:path';
 import { vergibNamen } from './vergabe.mjs';
 import {
   ladeFenster, merkeFenster, prozessStart, speichereFenster, vorgaengerSitzung,
 } from './fenster.mjs';
+import { frischeSitzungen, merkeFrisch } from './pool.mjs';
 import { laeuft } from './prozess.mjs';
+import { leseJson, mitSperre, schreibeAtomar } from '../claude-bus/ablage.mjs';
 
 function rechnername() {
   // COMPUTERNAME bevorzugen, damit der Pfad exakt dem entspricht, was das
@@ -35,17 +37,6 @@ function datenVerzeichnis() {
 // Die Auswahl selbst steht in vergabe.mjs, damit Hook und Starter nicht
 // auseinanderlaufen - genau daran ist am 10.08.2026 ein "Operator-22"
 // entstanden, obwohl der Pool halb leer war.
-
-function ladeNamen(pfad) {
-  if (!existsSync(pfad)) return {};
-  try {
-    return JSON.parse(readFileSync(pfad, 'utf8'));
-  } catch {
-    // Kaputte Datei nicht eskalieren: lieber neu vergeben als die Sitzung
-    // mit einem Fehler starten.
-    return {};
-  }
-}
 
 /**
  * Setzt den Lesezeiger einer frisch benannten Sitzung ans Ende des Busprotokolls.
@@ -123,29 +114,42 @@ function fensterWechsel(sid) {
 const sessionId = process.env.CLAUDE_CODE_SESSION_ID;
 if (!sessionId) process.exit(1);
 
-try {
-  const datei = join(datenVerzeichnis(), 'namen.json');
-  const tabelle = ladeNamen(datei);
+/**
+ * Schlaegt den Namen nach oder vergibt ihn. Laeuft unter der Sperre: Lesen,
+ * Waehlen und Schreiben muessen ein Vorgang sein, sonst waehlen zwei zugleich
+ * gestartete Fenster denselben Namen oder loeschen sich den Eintrag.
+ */
+function nameErmitteln(datei) {
+  const tabelle = leseJson(datei);
   const vorgaenger = fensterWechsel(sessionId);
 
-  if (tabelle[sessionId]) {
-    process.stdout.write(tabelle[sessionId]);
-    process.exit(0);
-  }
+  if (tabelle[sessionId]) return { name: tabelle[sessionId], neu: false };
 
   // Wurde die Instanz ueber starte.mjs gestartet, steht der Name schon fest und
   // klebt bereits in der Terminal-Titelleiste. Dann diesen uebernehmen, statt
   // einen zweiten zu vergeben.
-  const { name, freigegeben, uebernommenVon } = vergibNamen({
+  const vergabe = vergibNamen({
     tabelle,
     eigeneSession: sessionId,
     vorgabe: process.env.CLAUDE_INSTANZ_NAME,
     vorgaenger,
+    geschont: frischeSitzungen(),
   });
 
-  tabelle[sessionId] = name;
-  writeFileSync(datei, JSON.stringify(tabelle, null, 1), 'utf8');
-  await pachtWechseln(sessionId, freigegeben, uebernommenVon);
+  tabelle[sessionId] = vergabe.name;
+  merkeFrisch(sessionId);
+  schreibeAtomar(datei, JSON.stringify(tabelle, null, 1));
+  return { ...vergabe, neu: true };
+}
+
+try {
+  const datei = join(datenVerzeichnis(), 'namen.json');
+  // notfalls: der Hook hat 4 s. Eine Sitzung ohne Namen waere schlimmer als ein
+  // Schreibvorgang ohne Sperre.
+  const { name, neu, freigegeben, uebernommenVon } = mitSperre(
+    datei, () => nameErmitteln(datei), { frist: 1500, notfalls: true },
+  );
+  if (neu) await pachtWechseln(sessionId, freigegeben, uebernommenVon);
   process.stdout.write(name);
 } catch {
   process.exit(1);
