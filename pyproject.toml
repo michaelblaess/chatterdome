@@ -42,7 +42,7 @@ dev = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/michaelblaess/chatterdome"
+Homepage = "https://michaelblaess.de/en/projects/chatterdome/"
 Repository = "https://github.com/michaelblaess/chatterdome"
 Issues = "https://github.com/michaelblaess/chatterdome/issues"
 

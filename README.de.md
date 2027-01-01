@@ -34,9 +34,15 @@ keine Telemetrie. Was über Rechnergrenzen geht, geht über SSH im eigenen Tailn
   <sub>Alle Screenshots stammen aus dem eingebauten <a href="#demo-modus">Demo-Modus</a> mit erfundenen Daten.</sub>
 </p>
 
+https://github.com/user-attachments/assets/00e15a6c-912c-4382-b39a-95103fd4d4a9
+
+<p align="center"><sub>Neu in 0.7: The agents are back (Englisch) · <a href="https://youtu.be/IXCoiYjir0Q">Auch auf YouTube</a></sub></p>
+
 https://github.com/user-attachments/assets/c0456572-c8f9-4da3-a7f3-c49b322cc195
 
-<p align="center"><sub><a href="https://youtu.be/Mf4HXUlUiuE">Auch auf YouTube</a></sub></p>
+<p align="center"><sub>Das erste Video: What is burning your tokens? (Englisch) · <a href="https://youtu.be/Mf4HXUlUiuE">Auch auf YouTube</a></sub></p>
+
+<p align="center">Mehr Bilder und die Geschichte dahinter: <a href="https://michaelblaess.de/projekte/chatterdome/">michaelblaess.de</a></p>
 
 ## Features
 

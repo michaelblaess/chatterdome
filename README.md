@@ -33,9 +33,15 @@ telemetry. What crosses machine boundaries goes over SSH inside your own Tailnet
   <sub>All screenshots come from the built-in <a href="#demo-mode">demo mode</a> with made-up data.</sub>
 </p>
 
+https://github.com/user-attachments/assets/00e15a6c-912c-4382-b39a-95103fd4d4a9
+
+<p align="center"><sub>New in 0.7: the agents are back · <a href="https://youtu.be/IXCoiYjir0Q">Also on YouTube</a></sub></p>
+
 https://github.com/user-attachments/assets/c0456572-c8f9-4da3-a7f3-c49b322cc195
 
-<p align="center"><sub><a href="https://youtu.be/Mf4HXUlUiuE">Also on YouTube</a></sub></p>
+<p align="center"><sub>The first video: what is burning your tokens? · <a href="https://youtu.be/Mf4HXUlUiuE">Also on YouTube</a></sub></p>
+
+<p align="center">More pictures and the story behind it: <a href="https://michaelblaess.de/en/projects/chatterdome/">michaelblaess.de</a></p>
 
 ## Features
 
