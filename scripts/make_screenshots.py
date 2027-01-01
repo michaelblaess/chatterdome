@@ -119,6 +119,7 @@ async def _aufnehmen(sprache: str, ordner: Path) -> list[Path]:
 
         reiter.active = "tab-agenten"
         app.theme = "catppuccin-mocha"
+        await pilot.press("f3")  # hier die Tabelle, in agents.png stehen die Kacheln
         await _warten(pilot, 2)
         sichern("theme")
     return bilder
@@ -136,8 +137,11 @@ def main() -> None:
     zuhause = umgebung.demo_aktivieren()
     load_locale(args.lang)
     from chatterdome.kern.demo_daten import erzeugen
+    from chatterdome.kern.einstellungen import Einstellungen
 
     erzeugen(zuhause, args.lang)
+    ablage = Einstellungen()
+    ablage.speichern({**ablage.laden(), "agenten_ansicht": "kacheln"})
     browser = _browser(args.browser)
     ZIEL.mkdir(parents=True, exist_ok=True)
     roh = zuhause.parent / "screenshots"

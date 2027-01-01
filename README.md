@@ -28,7 +28,7 @@ telemetry. What crosses machine boundaries goes over SSH inside your own Tailnet
 > rough edges, and read [Limits](#limits) before relying on it.
 
 <p align="center">
-  <img src="docs/screenshots/agents.png" alt="The agents tab: seven named sessions on three machines, context and tokens per session, the conversation with the selected agent on the right" width="100%">
+  <img src="docs/screenshots/agents.png" alt="The agents tab: seven named sessions on three machines as tiles, one of them waiting for a permission, on the right the recap and the conversation of the selected agent" width="100%">
   <br>
   <sub>All screenshots come from the built-in <a href="#demo-mode">demo mode</a> with made-up data.</sub>
 </p>
@@ -121,7 +121,7 @@ https://github.com/user-attachments/assets/c0456572-c8f9-4da3-a7f3-c49b322cc195
   </tr>
   <tr>
     <td><img src="docs/screenshots/search.png" alt="Full-text search across all transcripts"><br><sub>Full-text search</sub></td>
-    <td><img src="docs/screenshots/theme.png" alt="The agents tab in the Catppuccin Mocha theme"><br><sub>One of 62 themes</sub></td>
+    <td><img src="docs/screenshots/theme.png" alt="The agents tab as a table in the Catppuccin Mocha theme"><br><sub>The same as a table, in one of 62 themes</sub></td>
   </tr>
 </table>
 

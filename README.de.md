@@ -29,7 +29,7 @@ keine Telemetrie. Was über Rechnergrenzen geht, geht über SSH im eigenen Tailn
 > [Grenzen](#grenzen), bevor Du Dich darauf verlässt.
 
 <p align="center">
-  <img src="docs/screenshots/agents.png" alt="Der Agenten-Reiter: sieben benannte Sitzungen auf drei Rechnern, Kontext und Tokens je Sitzung, rechts das Gespräch mit dem gewählten Agenten" width="100%">
+  <img src="docs/screenshots/agents.png" alt="Der Agenten-Reiter: sieben benannte Sitzungen auf drei Rechnern als Kacheln, eine wartet auf eine Freigabe, rechts Recap und Gespräch des gewählten Agenten" width="100%">
   <br>
   <sub>Alle Screenshots stammen aus dem eingebauten <a href="#demo-modus">Demo-Modus</a> mit erfundenen Daten.</sub>
 </p>
@@ -125,7 +125,7 @@ https://github.com/user-attachments/assets/c0456572-c8f9-4da3-a7f3-c49b322cc195
   </tr>
   <tr>
     <td><img src="docs/screenshots/search.png" alt="Volltextsuche über alle Transkripte"><br><sub>Volltextsuche</sub></td>
-    <td><img src="docs/screenshots/theme.png" alt="Der Agenten-Reiter im Theme Catppuccin Mocha"><br><sub>Eines von 62 Themes</sub></td>
+    <td><img src="docs/screenshots/theme.png" alt="Der Agenten-Reiter als Tabelle im Theme Catppuccin Mocha"><br><sub>Dasselbe als Tabelle, in einem von 62 Themes</sub></td>
   </tr>
 </table>
 
